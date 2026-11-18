@@ -460,6 +460,8 @@ private fun CotixGoNavHost(
                     loading = false,
                     items = com.cotixgo.app.core.dashboardItems(
                         quotes, jobs, reports, collectionAccounts, today,
+                        consolidateds = consolidateds,
+                        consolidatedMemberships = activeMemberships,
                     ),
                     todayEpochDay = today,
                     syncPending = pending,
@@ -476,6 +478,9 @@ private fun CotixGoNavHost(
                     onSyncAttention = { nav.navigate(Routes.CONFLICTS) },
                     onSettings = { nav.navigate(Routes.SETTINGS) },
                     onAccount = { nav.navigate(Routes.ACCOUNT) },
+                    onOpenConsolidated = { nav.navigate(Routes.consolidatedDetail(it)) },
+                    consolidatedMemberCounts = activeMemberships.values
+                        .groupingBy { it }.eachCount(),
                 )
             }
             composable(Routes.CLIENTS) {

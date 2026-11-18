@@ -21,6 +21,7 @@ import com.cotixgo.app.core.deriveCollectionStatus
 import com.cotixgo.app.core.isPositiveQuantity
 import com.cotixgo.app.core.movementIsInbound
 import com.cotixgo.app.core.normDecimal
+import com.cotixgo.app.core.resolveDocumentCurrency
 import com.cotixgo.app.core.paymentIsLive
 import com.cotixgo.app.core.validateClient
 import com.cotixgo.app.core.validateCollectionMethod
@@ -56,19 +57,23 @@ class DomainTest {
     }
 
     @Test
-    fun `client with only name passes`() {
-        val input = ClientInput(type = ClientType.EMPRESA, name = "Constructora Norte")
-        assertNull(validateClient(input))
+    fun `client requires document type and number`() {
+        val base = ClientInput(type = ClientType.EMPRESA, name = "Constructora Norte")
+        assertNotEquals(null, validateClient(base))
+        assertNotEquals(null, validateClient(base.copy(docType = "NIT")))
+        assertNotEquals(null, validateClient(base.copy(docNumber = "900.123.456")))
+        assertNull(validateClient(base.copy(docType = "NIT", docNumber = "900.123.456")))
     }
 
     @Test
     fun `optional email must look like an address when present`() {
-        val bad = ClientInput(type = ClientType.PERSONA, name = "Ana", email = "sin-arroba")
-        val good = ClientInput(type = ClientType.PERSONA, name = "Ana", email = "ana@example.com")
-        val empty = ClientInput(type = ClientType.PERSONA, name = "Ana", email = "")
-        assertNotEquals(null, validateClient(bad))
-        assertNull(validateClient(good))
-        assertNull(validateClient(empty))
+        fun client(email: String) = ClientInput(
+            type = ClientType.PERSONA, name = "Ana",
+            docType = "CC", docNumber = "1.234.567", email = email,
+        )
+        assertNotEquals(null, validateClient(client("sin-arroba")))
+        assertNull(validateClient(client("ana@example.com")))
+        assertNull(validateClient(client("")))
     }
 
     @Test
@@ -76,6 +81,33 @@ class DomainTest {
         assertTrue(validateOnboarding("", "Perfil") != null)
         assertTrue(validateOnboarding("Joel", "  ") != null)
         assertNull(validateOnboarding("Joel", "Electricista Joel"))
+    }
+
+    // ---------- Moneda de documentos (cotizaciones y cuentas de cobro) ----------
+
+    @Test
+    fun `document currency uses main currency for new documents`() {
+        assertEquals("USD", resolveDocumentCurrency(stored = null, mainCurrency = "USD"))
+        assertEquals("COP", resolveDocumentCurrency(stored = null, mainCurrency = "COP"))
+        assertEquals("EUR", resolveDocumentCurrency(stored = null, mainCurrency = "EUR"))
+    }
+
+    @Test
+    fun `document currency falls back to COP when main is missing or invalid`() {
+        assertEquals("COP", resolveDocumentCurrency(stored = null, mainCurrency = null))
+        assertEquals("COP", resolveDocumentCurrency(stored = null, mainCurrency = ""))
+        assertEquals("COP", resolveDocumentCurrency(stored = null, mainCurrency = "   "))
+        assertEquals("COP", resolveDocumentCurrency(stored = null, mainCurrency = "ZZZ"))
+        assertEquals("COP", resolveDocumentCurrency(stored = null, mainCurrency = "PESO"))
+    }
+
+    @Test
+    fun `document currency preserves stored currency when editing`() {
+        // Aunque la moneda principal cambió después de guardar el documento.
+        assertEquals("USD", resolveDocumentCurrency(stored = "USD", mainCurrency = "COP"))
+        assertEquals("EUR", resolveDocumentCurrency(stored = "EUR", mainCurrency = null))
+        assertEquals("COP", resolveDocumentCurrency(stored = "COP", mainCurrency = "USD"))
+        assertEquals("COP", resolveDocumentCurrency(stored = "COP", mainCurrency = "ZZZ"))
     }
 
     // ---------- Matriz de Trabajo aprobada (F4, docs/03 §6) ----------

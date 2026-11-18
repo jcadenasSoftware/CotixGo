@@ -51,6 +51,7 @@ import com.cotixgo.app.core.PaymentTargetKind
 import com.cotixgo.app.core.QuoteCalc
 import com.cotixgo.app.core.QuoteStatus
 import com.cotixgo.app.core.RetentionSpec
+import com.cotixgo.app.core.resolveDocumentCurrency
 import com.cotixgo.app.core.toMoney
 import com.cotixgo.app.core.toQty
 import com.cotixgo.app.data.ClientEntity
@@ -536,12 +537,11 @@ fun CollectionAccountEditorScreen(
     onBack: () -> Unit,
 ) {
     var clientId by remember { mutableStateOf(initial?.clientId ?: "") }
-    // Documento nuevo: precarga la moneda principal del perfil (COP si el
-    // usuario aún no la configuró); editable por documento.
-    var currency by remember {
-        mutableStateOf(initial?.currency
-            ?: (user?.mainCurrency?.takeIf { it.isNotBlank() } ?: "COP"))
-    }
+    // Moneda del documento (misma regla que el editor de cotización): al
+    // crear se toma la moneda principal del usuario/perfil (COP si aún no
+    // la configuró) y ya no es editable por documento; al editar se
+    // conserva la moneda guardada en la Cuenta.
+    val currency = resolveDocumentCurrency(initial?.currency, user?.mainCurrency)
     var dueDate by remember { mutableStateOf(initial?.dueDateEpochDay?.let { LocalDate.ofEpochDay(it).toString() } ?: "") }
     var conditions by remember { mutableStateOf(initial?.conditions ?: "") }
     // Origen: Trabajos o Cotizaciones (nunca ambos — la Cuenta no mezcla).
@@ -740,9 +740,11 @@ fun CollectionAccountEditorScreen(
                 }
             }
             item {
-                OutlinedTextField(
-                    value = currency, onValueChange = { currency = it.uppercase().take(3) },
-                    label = { Text("Moneda (ISO 4217) *") }, modifier = Modifier.fillMaxWidth(),
+                Text(
+                    if (initial == null) "Moneda: $currency (moneda principal del perfil)"
+                        else "Moneda: $currency",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
                 )
             }
             item {
@@ -789,15 +791,15 @@ fun CollectionAccountEditorScreen(
                         Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("Bruto: ${QuoteCalc.format(calc.gross)}")
+                        Text("Bruto: ${QuoteCalc.format(calc.gross)} $currency")
                         calc.retentions.forEach {
                             Text(
-                                "${it.name} (${it.ratePercent}%): -${QuoteCalc.format(it.amount)}",
+                                "${it.name} (${it.ratePercent}%): -${QuoteCalc.format(it.amount)} $currency",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        Text("Total retenido: ${QuoteCalc.format(calc.totalRetained)}", style = MaterialTheme.typography.bodySmall)
-                        Text("Neto a cobrar: ${QuoteCalc.format(calc.net)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Total retenido: ${QuoteCalc.format(calc.totalRetained)} $currency", style = MaterialTheme.typography.bodySmall)
+                        Text("Neto a cobrar: ${QuoteCalc.format(calc.net)} $currency", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -825,7 +827,6 @@ fun CollectionAccountEditorScreen(
                     Button(onClick = {
                         when {
                             clientId.isBlank() -> error = "El cliente es obligatorio."
-                            currency.length != 3 -> error = "La moneda debe ser un código ISO 4217."
                             lines.isEmpty() -> error = "La cuenta requiere al menos una línea."
                             lines.any { it.description.isBlank() } -> error = "Toda línea necesita descripción."
                             dueDate.isNotBlank() && parseIsoDay(dueDate) == null -> error = "Vencimiento inválido."

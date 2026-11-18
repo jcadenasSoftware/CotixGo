@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.cotixgo.app.core.dashboardItems
 import com.cotixgo.app.data.CollectionAccountEntity
@@ -132,10 +133,12 @@ class DashboardScreenTest {
         compose.onNodeWithText("Vencida: $vencida", substring = true).assertExists()
         compose.onNodeWithText("Vence: $vence", substring = true).assertExists()
 
-        compose.onNodeWithText("TR-PEND-0001 — Cliente Demo").performClick()
-        compose.onNodeWithText("INF-PEND-0001 — Informe borrador").performClick()
-        compose.onNodeWithText("CC-PEND-0001 — Cliente Demo").performClick()
-        compose.onNodeWithText("COT-PEND-0002 — Cliente Demo").performClick()
+        // performScrollTo: en pantallas pequeñas las secciones inferiores
+        // quedan fuera del viewport y el click no alcanza el card.
+        compose.onNodeWithText("TR-PEND-0001 — Cliente Demo").performScrollTo().performClick()
+        compose.onNodeWithText("INF-PEND-0001 — Informe borrador").performScrollTo().performClick()
+        compose.onNodeWithText("CC-PEND-0001 — Cliente Demo").performScrollTo().performClick()
+        compose.onNodeWithText("COT-PEND-0002 — Cliente Demo").performScrollTo().performClick()
         assertEquals(listOf("job:j1", "report:r1", "account:a1", "quote:q2"), opened)
     }
 

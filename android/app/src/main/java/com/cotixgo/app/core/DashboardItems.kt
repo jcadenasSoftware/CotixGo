@@ -1,6 +1,7 @@
 package com.cotixgo.app.core
 
 import com.cotixgo.app.data.CollectionAccountEntity
+import com.cotixgo.app.data.ConsolidatedCollectionEntity
 import com.cotixgo.app.data.JobEntity
 import com.cotixgo.app.data.QuoteEntity
 import com.cotixgo.app.data.ReportEntity
@@ -22,8 +23,14 @@ import com.cotixgo.app.data.ReportEntity
  *   ciclo; BORRADOR no es aún compromiso agenda­ble y los terminales
  *   ENTREGADO/CANCELADO cierran la operación).
  * - Informes pendientes: BORRADOR (EMITIDO cierra el ciclo del documento).
- * - Cuentas por cobrar: PENDIENTE y PARCIAL con su saldo (PAGADA/CANCELADA
- *   ya no requieren gestión).
+ * - Cuentas por cobrar: PENDIENTE y PARCIAL con saldo > 0 (PAGADA/CANCELADA
+ *   ya no requieren gestión). Una Cuenta miembro de un Consolidado activo
+ *   (no cancelado ni archivado) no aparece por duplicado: su saldo se cobra
+ *   a través del Consolidado, que es la fila que se muestra. Si el
+ *   Consolidado está archivado la Cuenta vuelve a verse para no dejar el
+ *   saldo fuera de vista.
+ * - Consolidados por cobrar: PENDIENTE y PARCIAL con saldo > 0 (misma
+ *   regla de archivado que el resto de secciones).
  *
  * El límite por sección coincide con el de cotizaciones preexistente (5).
  */
@@ -34,10 +41,12 @@ data class DashboardItems(
     val activeJobs: List<JobEntity>,
     val draftReports: List<ReportEntity>,
     val openAccounts: List<CollectionAccountEntity>,
+    val openConsolidateds: List<ConsolidatedCollectionEntity> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = attentionQuotes.isEmpty() && activeJobs.isEmpty() &&
-            draftReports.isEmpty() && openAccounts.isEmpty()
+            draftReports.isEmpty() && openAccounts.isEmpty() &&
+            openConsolidateds.isEmpty()
 }
 
 fun dashboardItems(
@@ -46,6 +55,8 @@ fun dashboardItems(
     reports: List<ReportEntity>,
     accounts: List<CollectionAccountEntity>,
     todayEpochDay: Long,
+    consolidateds: List<ConsolidatedCollectionEntity> = emptyList(),
+    consolidatedMemberships: Map<String, String> = emptyMap(),
 ): DashboardItems = DashboardItems(
     attentionQuotes = quotes
         .asSequence()
@@ -80,16 +91,43 @@ fun dashboardItems(
         .sortedByDescending { it.updatedAt }
         .take(DASHBOARD_SECTION_LIMIT)
         .toList(),
-    openAccounts = accounts
+    openAccounts = run {
+        // accountId → holder no cancelado. La fuente de saldo del modelo es
+        // el Consolidado: miembros de uno activo (visible, no archivado) se
+        // excluyen para no mostrar el mismo saldo dos veces.
+        val holderById = consolidateds.associateBy { it.id }
+        val membersOfVisibleConsolidateds = consolidatedMemberships
+            .filterValues { holderById[it]?.archived != true }
+            .keys
+        accounts
+            .asSequence()
+            .filter { !it.archived }
+            .filter { it.id !in membersOfVisibleConsolidateds }
+            .filter {
+                val s = CollectionAccountStatus.valueOf(it.status)
+                s == CollectionAccountStatus.PENDIENTE || s == CollectionAccountStatus.PARCIAL
+            }
+            .filter { it.balance.toMoney().signum() > 0 }
+            .sortedWith(
+                compareBy(
+                    { it.dueDateEpochDay ?: Long.MAX_VALUE },
+                    { it.provisionalNumber },
+                ),
+            )
+            .take(DASHBOARD_SECTION_LIMIT)
+            .toList()
+    },
+    openConsolidateds = consolidateds
         .asSequence()
         .filter { !it.archived }
         .filter {
             val s = CollectionAccountStatus.valueOf(it.status)
             s == CollectionAccountStatus.PENDIENTE || s == CollectionAccountStatus.PARCIAL
         }
+        .filter { it.balance.toMoney().signum() > 0 }
         .sortedWith(
             compareBy(
-                { it.dueDateEpochDay ?: Long.MAX_VALUE },
+                { it.createdAt },
                 { it.provisionalNumber },
             ),
         )

@@ -378,3 +378,14 @@ val ISO_4217_CODES: Set<String> = setOf(
 
 fun isValidCurrencyCode(code: String): Boolean =
     code.uppercase() in ISO_4217_CODES
+
+/**
+ * Moneda aplicable a un documento (cotización, cuenta de cobro):
+ * - Documento existente (`stored` no nulo): conserva la moneda guardada,
+ *   aunque la moneda principal haya cambiado después.
+ * - Documento nuevo: usa la moneda principal del usuario/perfil si es un
+ *   código ISO 4217 válido; si falta o es inválida, aplica el fallback
+ *   del proyecto (COP).
+ */
+fun resolveDocumentCurrency(stored: String?, mainCurrency: String?): String =
+    stored ?: (mainCurrency?.takeIf { isValidCurrencyCode(it) } ?: "COP")

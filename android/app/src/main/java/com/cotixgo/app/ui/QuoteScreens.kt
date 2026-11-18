@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,8 +31,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +56,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,6 +76,7 @@ import com.cotixgo.app.core.QuoteCalc
 import com.cotixgo.app.core.QuoteStatus
 import com.cotixgo.app.core.effectiveQuoteStatus
 import com.cotixgo.app.core.isValidCurrencyCode
+import com.cotixgo.app.core.resolveDocumentCurrency
 import com.cotixgo.app.core.toMoney
 import com.cotixgo.app.core.toQty
 import com.cotixgo.app.data.ClientEntity
@@ -358,6 +362,29 @@ private fun fmtIsoDay(iso: String): String = try {
 
 // ---------- Editor de Cotización ----------
 
+/** Etiqueta localizada de los tipos de línea de una retención (CSV `appliesTo`). */
+private fun appliesToLabel(csv: String): String =
+    csv.split(",").map { it.trim() }
+        .joinToString(" + ") {
+            when (it) {
+                "SERVICIO" -> "servicio"
+                "MATERIAL" -> "material"
+                else -> "otro"
+            }
+        }
+
+/** Tipo de cliente legible + dato secundario útil (documento o teléfono). */
+private fun clientSecondaryLine(c: ClientEntity): String {
+    val type = if (c.type == "EMPRESA") "Empresa" else "Persona"
+    val doc = listOf(c.docType, c.docNumber).filter { it.isNotBlank() }.joinToString(" ")
+    val secondary = when {
+        doc.isNotBlank() -> doc
+        c.phone.isNotBlank() -> c.phone
+        else -> c.email
+    }
+    return if (secondary.isBlank()) type else "$type · $secondary"
+}
+
 class LineDraft {
     var conceptType by mutableStateOf(ConceptType.SERVICIO)
     var description by mutableStateOf("")
@@ -390,12 +417,10 @@ fun QuoteEditorScreen(
         mutableStateOf(initial?.validityDays?.toString()
             ?: (profile?.vigenciaDias?.takeIf { it >= 1 }?.toString() ?: ""))
     }
-    // Documento nuevo: precarga la moneda principal del perfil (COP si el
-    // usuario aún no la configuró); editable por documento.
-    var currency by remember {
-        mutableStateOf(initial?.currency
-            ?: (user?.mainCurrency?.takeIf { it.isNotBlank() } ?: "COP"))
-    }
+    // Moneda del documento: al crear se toma la moneda principal del
+    // usuario/perfil (COP si aún no la configuró) y ya no es editable por
+    // documento; al editar se conserva la moneda guardada en el snapshot.
+    val currency = resolveDocumentCurrency(initial?.currency, user?.mainCurrency)
     var notes by remember { mutableStateOf(initial?.notes ?: "") }
     val lines = remember {
         mutableStateListOf<LineDraft>().apply {
@@ -443,68 +468,222 @@ fun QuoteEditorScreen(
 
     if (lineDialog != null) {
         val draft = lineDialog!!
-        AlertDialog(
-            onDismissRequest = { lineDialog = null },
-            title = { Text(if (editIndex >= 0) "Editar línea" else "Nueva línea") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        ConceptType.entries.forEachIndexed { i, t ->
-                            SegmentedButton(
-                                selected = draft.conceptType == t,
-                                onClick = { draft.conceptType = t },
-                                shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
-                            ) { Text(t.name.lowercase().replaceFirstChar { it.uppercase() }) }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = draft.description, onValueChange = { draft.description = it },
-                        label = { Text("Descripción") }, modifier = Modifier.fillMaxWidth(),
+        // Formulario modal amplio (no AlertDialog): más espacio para los
+        // campos, scroll propio y acciones fijas al pie sin solaparse con
+        // el teclado en pantallas pequeñas.
+        Dialog(
+            onDismissRequest = { lineDialog = null; editIndex = -1 },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .imePadding(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column {
+                    Text(
+                        if (editIndex >= 0) "Editar línea" else "Nueva línea",
+                        modifier = Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = CotixGoNavy,
                     )
-                    OutlinedTextField(
-                        value = draft.quantity, onValueChange = { draft.quantity = it },
-                        label = { Text("Cantidad") }, modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
-                    OutlinedTextField(
-                        value = draft.unit, onValueChange = { draft.unit = it },
-                        label = { Text("Unidad") }, modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = draft.unitPrice, onValueChange = { draft.unitPrice = it },
-                        label = { Text("Precio bruto") }, modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
-                    if (draft.conceptType == ConceptType.MATERIAL) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "Tipo de concepto",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            listOf("Del cliente", "Propio").forEachIndexed { i, t ->
+                            ConceptType.entries.forEachIndexed { i, t ->
                                 SegmentedButton(
-                                    selected = draft.materialOrigin == MaterialOrigin.entries[i],
-                                    onClick = { draft.materialOrigin = MaterialOrigin.entries[i] },
-                                    shape = SegmentedButtonDefaults.itemShape(index = i, count = 2),
-                                ) { Text(t) }
+                                    selected = draft.conceptType == t,
+                                    onClick = { draft.conceptType = t },
+                                    shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
+                                ) { Text(t.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = draft.description, onValueChange = { draft.description = it },
+                            label = { Text("Descripción") }, modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = draft.quantity, onValueChange = { draft.quantity = it },
+                                label = { Text("Cantidad") }, modifier = Modifier.weight(1f),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            )
+                            OutlinedTextField(
+                                value = draft.unit, onValueChange = { draft.unit = it },
+                                label = { Text("Unidad") }, modifier = Modifier.weight(1f),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = draft.unitPrice, onValueChange = { draft.unitPrice = it },
+                            label = { Text("Precio bruto") }, modifier = Modifier.fillMaxWidth(),
+                            suffix = { Text(currency) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        )
+                        if (draft.conceptType == ConceptType.MATERIAL) {
+                            Text(
+                                "Origen del material",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                listOf("Del cliente", "Propio").forEachIndexed { i, t ->
+                                    SegmentedButton(
+                                        selected = draft.materialOrigin == MaterialOrigin.entries[i],
+                                        onClick = { draft.materialOrigin = MaterialOrigin.entries[i] },
+                                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 2),
+                                    ) { Text(t) }
+                                }
+                            }
+                        }
+                        if (draft.conceptType == ConceptType.SERVICIO && draft.serviceRef == null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .toggleable(
+                                        value = draft.saveToCatalog,
+                                        role = Role.Checkbox,
+                                        onValueChange = { draft.saveToCatalog = it },
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = draft.saveToCatalog, onCheckedChange = null)
+                                Text("Guardar en el catálogo")
                             }
                         }
                     }
-                    if (draft.conceptType == ConceptType.SERVICIO && draft.serviceRef == null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = draft.saveToCatalog, onCheckedChange = { draft.saveToCatalog = it })
-                            Text("Guardar en el catálogo")
+                    val lineSubtotal = com.cotixgo.app.core.CalcLine(
+                        draft.conceptType, draft.quantity.toQty(), draft.unitPrice.toMoney(),
+                    ).total
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Subtotal",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                            Text(
+                                quoteAmountLabel(QuoteCalc.format(lineSubtotal), currency),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CotixGoNavy,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { lineDialog = null; editIndex = -1 }) { Text("Cancelar") }
+                        Button(onClick = {
+                            if (editIndex >= 0) lines[editIndex] = draft else lines.add(draft)
+                            lineDialog = null
+                            editIndex = -1
+                        }) { Text("Aceptar") }
+                    }
+                }
+            }
+        }
+    }
+
+    if (clientMenu) {
+        var query by remember { mutableStateOf("") }
+        val trimmedQuery = query.trim()
+        // El cliente ya elegido se conserva visible aunque esté archivado;
+        // el resto de archivados no se ofrecen para selección nueva.
+        val selectable = clients.filter { !it.archived || it.id == clientId }
+        val visibleClients = selectable.filter { c ->
+            trimmedQuery.isEmpty() ||
+                c.name.contains(trimmedQuery, ignoreCase = true) ||
+                c.docNumber.contains(trimmedQuery, ignoreCase = true) ||
+                c.phone.contains(trimmedQuery, ignoreCase = true)
+        }
+        AlertDialog(
+            onDismissRequest = { clientMenu = false },
+            title = { Text("Cliente") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it },
+                        placeholder = { Text("Nombre, documento o teléfono") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    when {
+                        selectable.isEmpty() -> Text(
+                            "No hay clientes disponibles. Crea uno desde la sección Clientes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                        visibleClients.isEmpty() -> Text(
+                            "Sin resultados para «$trimmedQuery».",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                        else -> Column(
+                            modifier = Modifier
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            visibleClients.forEach { c ->
+                                Surface(
+                                    onClick = { clientId = c.id; clientMenu = false },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (c.id == clientId) CotixGoBlueSoft
+                                        else MaterialTheme.colorScheme.surface,
+                                ) {
+                                    Column(
+                                        Modifier.fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Text(
+                                            c.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            clientSecondaryLine(c),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             },
-            confirmButton = {
-                Button(onClick = {
-                    if (editIndex >= 0) lines[editIndex] = draft else lines.add(draft)
-                    lineDialog = null
-                    editIndex = -1
-                }) { Text("Aceptar") }
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { clientMenu = false }) { Text("Cancelar") }
             },
-            dismissButton = { TextButton(onClick = { lineDialog = null; editIndex = -1 }) { Text("Cancelar") } },
         )
     }
 
@@ -561,22 +740,50 @@ fun QuoteEditorScreen(
         ) {
             item { QuoteFormSectionTitle("Datos") }
             item {
-                Box {
-                    OutlinedButton(onClick = { clientMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            clients.firstOrNull { it.id == clientId }?.name ?: "Cliente *",
+                val selectedClient = clients.firstOrNull { it.id == clientId }
+                Surface(
+                    onClick = { clientMenu = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = QuoteCardShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            if (selectedClient == null) {
+                                Text(
+                                    "Cliente *",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                            } else {
+                                Text(
+                                    selectedClient.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    clientSecondaryLine(selectedClient),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.outline,
                         )
-                    }
-                    DropdownMenu(expanded = clientMenu, onDismissRequest = { clientMenu = false }) {
-                        if (clients.isEmpty()) {
-                            DropdownMenuItem(
-                                text = { Text("No hay clientes disponibles") },
-                                onClick = {}, enabled = false,
-                            )
-                        }
-                        clients.forEach { c ->
-                            DropdownMenuItem(text = { Text(c.name) }, onClick = { clientId = c.id; clientMenu = false })
-                        }
                     }
                 }
             }
@@ -601,6 +808,7 @@ fun QuoteEditorScreen(
                         if (validityDays > 0) {
                             QuoteDetailField("Vence", dashboardDayLabel(expiryDay))
                         }
+                        QuoteDetailField("Moneda", currency)
                     }
                 }
             }
@@ -609,14 +817,6 @@ fun QuoteEditorScreen(
                     value = validity, onValueChange = { validity = it.filter(Char::isDigit) },
                     label = { Text("Vigencia (días) *") }, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-            }
-            item {
-                OutlinedTextField(
-                    value = currency, onValueChange = { currency = it.uppercase().take(3) },
-                    label = { Text("Moneda") },
-                    supportingText = { Text("Código de moneda, como COP o USD") },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             item { QuoteFormSectionTitle("Conceptos") }
@@ -681,7 +881,7 @@ fun QuoteEditorScreen(
                                             if (it) selectedRetentions.add(r.name) else selectedRetentions.remove(r.name)
                                         },
                                     )
-                                    Text("${r.name} (${r.ratePercent}%)")
+                                    Text("${r.name} (${r.ratePercent}% · aplica a ${appliesToLabel(r.appliesTo)})")
                                 }
                             }
                         }
@@ -697,7 +897,16 @@ fun QuoteEditorScreen(
                     ) {
                         QuoteTotalRow("Bruto", quoteAmountLabel(QuoteCalc.format(calc.gross), currency))
                         calc.retentions.forEach {
-                            QuoteTotalRow("- ${it.name} (${it.ratePercent}%)", "- ${quoteAmountLabel(QuoteCalc.format(it.amount), currency)}")
+                            Column {
+                                QuoteTotalRow("- ${it.name} (${it.ratePercent}%)", "- ${quoteAmountLabel(QuoteCalc.format(it.amount), currency)}")
+                                if (it.base.signum() == 0 && calc.gross.signum() > 0) {
+                                    Text(
+                                        "No descuenta nada: no hay líneas de tipo ${appliesToLabel(it.appliesTo.joinToString(",") { t -> t.name })}.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                }
+                            }
                         }
                         QuoteTotalRow("Neto", quoteAmountLabel(QuoteCalc.format(calc.net), currency), emphasis = true)
                     }
@@ -724,6 +933,11 @@ fun QuoteEditorScreen(
                                 lines.isEmpty() ->
                                     "Agrega al menos una línea antes de calcular el bruto."
                                 else -> {
+                                    // Cobertura evaluada sobre las líneas
+                                    // actuales: una retención sin base no
+                                    // descuenta nada aunque esté marcada.
+                                    val uncovered = calc.retentions
+                                        .filter { it.base.signum() == 0 }
                                     val dist = QuoteCalc.distributeGrossForNet(calcLines, calcSpecs, target)
                                     if (dist == null) {
                                         "No se puede repartir: las tasas marcadas suman ≥ 100 % sobre las líneas sujetas o el objetivo es menor que el total de las líneas no sujetas."
@@ -731,9 +945,17 @@ fun QuoteEditorScreen(
                                         dist.lines.forEach { r ->
                                             lines[r.index].unitPrice = QuoteCalc.format(r.unitPrice)
                                         }
-                                        "Bruto repartido: $ ${fmtQuoteAmount(QuoteCalc.format(dist.gross))} $currency" +
-                                            if (dist.exact) ""
-                                            else " · neto resultante $ ${fmtQuoteAmount(QuoteCalc.format(dist.net))} $currency (aproximado)"
+                                        buildString {
+                                            append("Bruto repartido: ${quoteAmountLabel(QuoteCalc.format(dist.gross), currency)}")
+                                            if (dist.totalRetained.signum() > 0) {
+                                                append(" · Retenido: -${quoteAmountLabel(QuoteCalc.format(dist.totalRetained), currency)}")
+                                            }
+                                            append(" · Neto: ${quoteAmountLabel(QuoteCalc.format(dist.net), currency)}")
+                                            if (!dist.exact) append(" (aproximado)")
+                                            uncovered.forEach { r ->
+                                                append(". Ojo: «${r.name}» no aplica a estas líneas y retiene $ 0,00")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -761,7 +983,6 @@ fun QuoteEditorScreen(
                             lacksVersionSnapshot && lines.isEmpty() ->
                                 error = "Esta cotización no tiene líneas guardadas para reconstruir: guardarla así pondría sus importes en cero. Agrega las líneas o toca Cancelar para volver sin guardar."
                             validityDays <= 0 -> error = "La vigencia en días es obligatoria."
-                            currency.length != 3 -> error = "La moneda debe ser un código ISO 4217."
                             lines.any { it.description.isBlank() } -> error = "Toda línea necesita descripción."
                             else -> {
                                 error = null
