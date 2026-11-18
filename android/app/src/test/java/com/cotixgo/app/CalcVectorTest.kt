@@ -339,4 +339,131 @@ class GrossDistributionTest {
         assertEquals(check.gross, check.lineTotals.fold(BigDecimal.ZERO) { a, t -> a.add(t) })
         assertTrue(check.net >= BigDecimal("777777.77"))
     }
+
+    // ---------- Caso reportado: $420.000 MATERIAL + $360.000 SERVICIO,
+    // neto objetivo $780.000 con retención del 6 % ----------
+
+    @Test
+    fun `reported case retention covering both types`() {
+        // Configuración correcta para el caso esperado: la retención del
+        // 6 % aplica a MATERIAL y SERVICIO → cubre las dos líneas.
+        val orig = listOf(
+            line(ConceptType.MATERIAL, "1", "420000"),
+            line(ConceptType.SERVICIO, "1", "360000"),
+        )
+        val rets = listOf(
+            RetentionSpec("Ret 6%", BigDecimal("6"), setOf(ConceptType.MATERIAL, ConceptType.SERVICIO)),
+        )
+        val d = QuoteCalc.distributeGrossForNet(orig, rets, BigDecimal("780000"))!!
+
+        assertTrue(d.exact)
+        assertEquals(BigDecimal("829787.23"), d.gross)
+        assertEquals(BigDecimal("49787.23"), d.totalRetained)
+        assertEquals(BigDecimal("780000.00"), d.net)
+        // Reparto proporcional al importe original y suma exacta al bruto.
+        assertEquals(BigDecimal("446808.51"), d.lines[0].lineTotal)
+        assertEquals(BigDecimal("382978.72"), d.lines[1].lineTotal)
+        assertEquals(d.gross, d.lines.fold(BigDecimal.ZERO) { a, l -> a.add(l.lineTotal) })
+        // Los precios/subtotales de las líneas elegibles quedan actualizados.
+        assertEquals(BigDecimal("446808.51"), d.lines[0].unitPrice)
+        assertEquals(BigDecimal("382978.72"), d.lines[1].unitPrice)
+        val check = QuoteCalc.compute(rebuild(orig, d), rets)
+        assertEquals(BigDecimal("829787.23"), check.gross)
+        assertEquals(BigDecimal("49787.23"), check.totalRetained)
+        assertEquals(BigDecimal("780000.00"), check.net)
+    }
+
+    @Test
+    fun `reported case retention covering only service`() {
+        // appliesTo = {SERVICIO}: solo la línea de servicio absorbe el
+        // incremento; el material conserva su importe íntegro.
+        val orig = listOf(
+            line(ConceptType.MATERIAL, "1", "420000"),
+            line(ConceptType.SERVICIO, "1", "360000"),
+        )
+        val rets = listOf(RetentionSpec("Ret 6%", BigDecimal("6"), setOf(ConceptType.SERVICIO)))
+        val d = QuoteCalc.distributeGrossForNet(orig, rets, BigDecimal("780000"))!!
+
+        assertTrue(d.exact)
+        // No sujeta: MATERIAL se conserva; el pool sujeto sube a 382.978,72.
+        assertEquals(BigDecimal("420000"), d.lines[0].unitPrice)
+        assertEquals(BigDecimal("420000.00"), d.lines[0].lineTotal)
+        assertEquals(BigDecimal("382978.72"), d.lines[1].lineTotal)
+        assertEquals(BigDecimal("802978.72"), d.gross)
+        assertEquals(BigDecimal("22978.72"), d.totalRetained)
+        val check = QuoteCalc.compute(rebuild(orig, d), rets)
+        assertEquals(BigDecimal("780000.00"), check.net)
+    }
+
+    @Test
+    fun `reported case retention covering neither type retains zero`() {
+        // Reproduce la captura: retención del 6 % seleccionada cuyo
+        // appliesTo no cubre MATERIAL ni SERVICIO → base 0 → importe $ 0,00.
+        // No es un defecto del motor: la retención solo se calcula sobre
+        // los tipos configurados.
+        val orig = listOf(
+            line(ConceptType.MATERIAL, "1", "420000"),
+            line(ConceptType.SERVICIO, "1", "360000"),
+        )
+        val rets = listOf(RetentionSpec("Ret 6%", BigDecimal("6"), setOf(ConceptType.OTRO)))
+
+        val calc = QuoteCalc.compute(orig, rets)
+        assertEquals(0, calc.retentions[0].base.signum())
+        assertEquals(BigDecimal("0.00"), calc.retentions[0].amount)
+        assertEquals(BigDecimal("780000.00"), calc.net)
+
+        // El reparto inverso sigue funcionando (neto ya era el objetivo),
+        // pero la retención no descuenta nada: la UI lo advierte.
+        val d = QuoteCalc.distributeGrossForNet(orig, rets, BigDecimal("780000"))!!
+        assertTrue(d.exact)
+        assertEquals(BigDecimal("0.00"), d.totalRetained)
+        assertEquals(BigDecimal("780000.00"), d.net)
+    }
+
+    @Test
+    fun `mixed types leave uncovered line untouched`() {
+        // Tres tipos presentes: la retención cubre MATERIAL y SERVICIO,
+        // la línea OTRO conserva su importe y el bruto sujeto se reparte
+        // entre las dos sujetas.
+        val orig = listOf(
+            line(ConceptType.MATERIAL, "1", "420000"),
+            line(ConceptType.SERVICIO, "1", "360000"),
+            line(ConceptType.OTRO, "1", "20000"),
+        )
+        val rets = listOf(
+            RetentionSpec("Ret 6%", BigDecimal("6"), setOf(ConceptType.MATERIAL, ConceptType.SERVICIO)),
+        )
+        val d = QuoteCalc.distributeGrossForNet(orig, rets, BigDecimal("800000"))!!
+
+        assertTrue(d.exact)
+        assertEquals(BigDecimal("20000"), d.lines[2].unitPrice)
+        assertEquals(BigDecimal("20000.00"), d.lines[2].lineTotal)
+        assertEquals(BigDecimal("849787.23"), d.gross)
+        assertEquals(BigDecimal("49787.23"), d.totalRetained)
+        val check = QuoteCalc.compute(rebuild(orig, d), rets)
+        assertEquals(BigDecimal("800000.00"), check.net)
+    }
+
+    @Test
+    fun `quantity granularity carries cents across subject lines`() {
+        // Cantidad > 1: el precio unitario solo admite múltiplos de su
+        // granularidad; el residual se arrastra a la siguiente línea y el
+        // neto sigue exacto.
+        val orig = listOf(
+            line(ConceptType.SERVICIO, "3", "150000"),
+            line(ConceptType.MATERIAL, "1", "360000"),
+        )
+        val rets = listOf(
+            RetentionSpec("Ret 6%", BigDecimal("6"), setOf(ConceptType.MATERIAL, ConceptType.SERVICIO)),
+        )
+        val d = QuoteCalc.distributeGrossForNet(orig, rets, BigDecimal("810000"))!!
+
+        assertTrue(d.exact)
+        assertEquals(BigDecimal("861702.13"), d.gross)
+        assertEquals(BigDecimal("51702.13"), d.totalRetained)
+        assertEquals(d.gross, d.lines.fold(BigDecimal.ZERO) { a, l -> a.add(l.lineTotal) })
+        val check = QuoteCalc.compute(rebuild(orig, d), rets)
+        assertEquals(BigDecimal("861702.13"), check.gross)
+        assertEquals(BigDecimal("810000.00"), check.net)
+    }
 }

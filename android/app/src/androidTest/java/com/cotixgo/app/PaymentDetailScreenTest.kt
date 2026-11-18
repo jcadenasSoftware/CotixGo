@@ -1,10 +1,17 @@
 package com.cotixgo.app
 
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.cotixgo.app.data.PaymentEntity
 import com.cotixgo.app.ui.PaymentDetailScreen
@@ -83,11 +90,12 @@ class PaymentDetailScreenTest {
     fun annul_rejected_showsErrorAndStaysInDialog() {
         val error = "El pago ya está anulado."
         detail(onAnnul = { _, done -> done(error) })
-        compose.onNodeWithText("Anular").performClick()
+        compose.onNodeWithText("Anular pago").performScrollTo().performClick()
         compose.onNodeWithText("Motivo *").performTextInput("error de captura")
         compose.onNodeWithText("Confirmar").performClick()
         compose.onNodeWithText(error).assertExists()
-        compose.onNodeWithText("Anular pago").assertExists()
+        // El título del diálogo abierto (el botón "Anular pago" queda detrás).
+        compose.onNode(hasText("Anular pago") and hasAnyAncestor(isDialog())).assertExists()
     }
 
     @Test
@@ -95,8 +103,20 @@ class PaymentDetailScreenTest {
         val error = "El reembolso excede el disponible no aplicado."
         detail(onRefund = { _, _, _, _, done -> done(error) })
         compose.onNodeWithText("Reembolsar").performClick()
-        compose.onNodeWithText("Importe a reembolsar *").performTextInput("45.00")
-        compose.onNodeWithText("Motivo *").performTextInput("devolución")
+        // performTextReplacement (SetText) evita depender del IME del
+        // dispositivo: en SwiftKey/MIUI, performTextInput deja el texto en
+        // estado de composición sin commitear y el test queda esperando.
+        compose.onNodeWithText("Importe a reembolsar *").performTextReplacement("45.00")
+        compose.onNodeWithText("Motivo *").performTextReplacement("devolución")
+        // En teclados reales (SwiftKey/MIUI) el campo enfocado queda con el
+        // cursor parpadeando a 60fps y el Compose-Espresso link nunca llega a
+        // idle: el performClick expira. clearFocus + hideSoftInput no dependen
+        // del framework de idling.
+        compose.activityRule.scenario.onActivity {
+            it.currentFocus?.clearFocus()
+            (it.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(it.window.decorView.windowToken, 0)
+        }
         compose.onNodeWithText("Confirmar").performClick()
         compose.onNodeWithText(error).assertExists()
         // El diálogo sigue abierto: su campo de importe permanece visible.

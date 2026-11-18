@@ -416,6 +416,8 @@ fun DashboardScreen(
     onSyncAttention: () -> Unit,
     onSettings: () -> Unit,
     onAccount: () -> Unit = {},
+    onOpenConsolidated: (String) -> Unit = {},
+    consolidatedMemberCounts: Map<String, Int> = emptyMap(),
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -639,26 +641,66 @@ fun DashboardScreen(
                     )
                 }
             }
-            if (items.openAccounts.isNotEmpty()) {
-                DashboardSectionHeader("Cuentas por cobrar")
-                items.openAccounts.forEach { a ->
-                    DashboardItemCard(
-                        title = "${a.officialNumber ?: a.provisionalNumber} — ${a.clientNameSnapshot}",
-                        subtitle = "Saldo: ${a.balance} ${a.currency}",
-                        subtitleColor = MaterialTheme.colorScheme.secondary,
-                        leading = {
-                            DashboardIconTile(CotixGoAmberSoft, MaterialTheme.colorScheme.tertiary) {
-                                Text(
-                                    "$",
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        },
-                        onClick = { onOpenAccount(a.id) },
+            DashboardSectionHeader("Cuentas por cobrar")
+            if (items.openAccounts.isEmpty() && items.openConsolidateds.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = DashboardCardShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                ) {
+                    Text(
+                        "Sin cobros pendientes.",
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
                     )
                 }
+            }
+            items.openConsolidateds.forEach { c ->
+                val n = consolidatedMemberCounts[c.id] ?: 0
+                val estado = if (c.status == "PARCIAL") "Parcial" else "Pendiente"
+                DashboardItemCard(
+                    title = "${c.officialNumber ?: c.provisionalNumber} — ${c.clientNameSnapshot}",
+                    subtitle = "Consolidado · $n cuentas · $estado · Saldo: ${quoteAmountLabel(c.balance, c.currency)}",
+                    subtitleColor = MaterialTheme.colorScheme.secondary,
+                    leading = {
+                        DashboardIconTile(CotixGoAmberSoft, MaterialTheme.colorScheme.tertiary) {
+                            Text(
+                                "$",
+                                color = MaterialTheme.colorScheme.tertiary,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    },
+                    onClick = { onOpenConsolidated(c.id) },
+                )
+            }
+            items.openAccounts.forEach { a ->
+                val estado = if (a.status == "PARCIAL") "Parcial" else "Pendiente"
+                val vencida = a.dueDateEpochDay != null && a.dueDateEpochDay < todayEpochDay
+                val vencimiento = when {
+                    a.dueDateEpochDay == null -> "Sin vencimiento"
+                    vencida -> "Vencida: ${dashboardDayLabel(a.dueDateEpochDay)}"
+                    else -> "Vence: ${dashboardDayLabel(a.dueDateEpochDay)}"
+                }
+                DashboardItemCard(
+                    title = "${a.officialNumber ?: a.provisionalNumber} — ${a.clientNameSnapshot}",
+                    subtitle = "$estado · $vencimiento · Saldo: ${quoteAmountLabel(a.balance, a.currency)}",
+                    subtitleColor = if (vencida) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.secondary,
+                    leading = {
+                        DashboardIconTile(CotixGoAmberSoft, MaterialTheme.colorScheme.tertiary) {
+                            Text(
+                                "$",
+                                color = MaterialTheme.colorScheme.tertiary,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    },
+                    onClick = { onOpenAccount(a.id) },
+                )
             }
             Spacer(Modifier.height(4.dp))
         }
