@@ -2380,6 +2380,28 @@ $jpg1 = base64_decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEB
 $photoId = $u('f0f00001');
 $storageDir = __DIR__ . '/../storage/photos/' . $userId;
 
+// Limpieza de los binarios que esta corrida crea: solo rutas derivadas de los
+// ids/refs únicos generados aquí (foto auxiliar multipart, logo y ref con
+// extensión incorrecta si llegara a crearse); nunca directorios completos ni
+// archivos ajenos. Registrada como shutdown para correr también si el script
+// muere a mitad de la sección (fatal, timeout).
+$photoBad = null;
+$logoRef = null;
+$logoMismatch = null;
+$binCleanup = function () use ($storageDir, $photoId, $userId, $reg2, &$photoBad, &$logoRef, &$logoMismatch) {
+    $dirs = [$storageDir, __DIR__ . '/../storage/photos/' . $reg2['user_id']];
+    foreach ($dirs as $d) {
+        foreach (glob("$d/$photoId.*") ?: [] as $f) @unlink($f);
+        if ($photoBad !== null) {
+            foreach (glob("$d/$photoBad.*") ?: [] as $f) @unlink($f);
+        }
+    }
+    $logoBase = __DIR__ . "/../storage/logos/$userId";
+    if ($logoRef !== null) @unlink("$logoBase/$logoRef");
+    if ($logoMismatch !== null) @unlink("$logoBase/$logoMismatch");
+};
+register_shutdown_function($binCleanup);
+
 // Sin auth → 401; id no uuid → 400; entidad aún no sincronizada → 409.
 [$c] = httpBin($base, 'POST', "/photos/upload?id=$photoId", $png1);
 check('photo_upload_sin_auth_401', $c === 401);
@@ -2541,4 +2563,19 @@ check('logo_reupload_inmutable_200', $c === 200 && str_contains($body, '"status"
 [$c, $body] = httpBin($base, 'GET', "/logos/download?ref=$logoRef", null, $token);
 check('logo_reupload_conserva_original', $c === 200 && $body === $png1);
 
+// Limpieza explícita de los artefactos de esta corrida (la foto tombstoned ya
+// quedó sin binario tras photo_tombstone_borra_binario). La red de seguridad
+// registrada con register_shutdown_function cubre las salidas anticipadas.
+$binCleanup();
+$residual = array_merge(
+    glob("$storageDir/$photoId.*") ?: [],
+    glob("$storageDir/$photoBad.*") ?: [],
+    glob(__DIR__ . "/../storage/photos/{$reg2['user_id']}/$photoId.*") ?: [],
+    glob(__DIR__ . "/../storage/photos/{$reg2['user_id']}/$photoBad.*") ?: []
+);
+check('binarios_sin_residuales', $residual === []
+    && !is_file("$logoDir/$logoRef") && !is_file("$logoDir/$logoMismatch"),
+    json_encode($residual));
+
 echo "\n$pass passed, $fail failed\n";
+exit($fail > 0 ? 1 : 0);
