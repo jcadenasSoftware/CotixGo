@@ -21,7 +21,7 @@ Dar a Devin un vocabulario común para campos, tipos y relaciones sin fingir que
 | Booleano | Indicadores binarios explícitos | No usar para reemplazar estados con más de dos condiciones. |
 | Referencia/ID foráneo | Relación entre entidades | Validar pertenencia al usuario/perfil y preservar enlaces aunque un registro se archive; archivar no elimina datos ni relaciones. |
 | Snapshot | Valores de Cliente, Perfil, líneas y cálculos de un documento emitido | Estructura y serialización pendientes; contenido debe bastar para reproducir el documento histórico. |
-| Archivo/URI | Foto, logo o documento | La referencia debe sobrevivir al modo offline; permisos, ruta lógica, checksum, tamaño y retención están pendientes. |
+| Archivo/URI | Foto, logo o documento | La referencia sobrevive al modo offline (implementado): foto de Trabajo → entidad `job_photo` (`jobId` + `fileName` `{uuid}.jpg`, binario en `filesDir/photos/<jobId>` y `storage/photos/<user_id>`; máx. 8 MB, JPEG/PNG real, captura redimensionada a 1600 px JPEG 85); logo → ref inmutable `logo_<uuid>.<ext>` en el payload de `profile` (máx. 4 MB, JPEG/PNG/WebP, extensión consistente con el contenido). Pendientes por decisión de política, no por implementación: permisos, checksum, cuotas y retención (`03` §3.6). |
 | Moneda | Código de moneda elegida por el usuario/documento | Una moneda principal global en V1; país solo sugiere. Usar código ISO 4217, dos decimales y mostrar símbolo. |
 | Método de Cobro | Forma registrada por el usuario para identificar cómo recibió dinero | Configuración global del Usuario/Titular, editable por este; no hay registros predeterminados. Puede utilizarse para pagos recibidos y reembolsos. |
 | Categoría de inventario | Organización de Materiales o Herramientas | Categorías creadas por el usuario, separadas por tipo y globales al Usuario/Titular. Sin categorías iniciales; categoría organiza, tipo define comportamiento. |
@@ -71,7 +71,7 @@ Cuenta de Cobro: PENDIENTE | PARCIAL | PAGADA | CANCELADA
 Cotización: BORRADOR | EMITIDA | APROBADA | RECHAZADA | VENCIDA | CANCELADA
 Informe: BORRADOR | EMITIDO
 Compra: BORRADOR | CONFIRMADA | ANULADA
-Foto de Trabajo: ANTES | DURANTE | DESPUÉS | OTRA
+Foto de Trabajo (clasificación aprobada): ANTES | DURANTE | DESPUÉS | OTRA — pendiente de implementar como campo `category` en `job_photo`; en V1 la evidencia se almacena sin clasificar
 Condición de material: NUEVO | USADO
 Herramienta: DISPONIBLE | EN USO | MANTENIMIENTO | DAÑADA | FUERA DE SERVICIO
 Pago (asignación): UNASSIGNED | PARTIAL_ASSIGNED | ASSIGNED

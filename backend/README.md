@@ -6,7 +6,7 @@ API REST en PHP sobre MySQL, desplegada en Hostinger, conforme a `docs/05-arquit
 
 PHP puro sin framework ni Composer (elección técnica registrada en `docs/05` §5.1):
 
-- `public/` — docroot público; `index.php` enruta `GET /health`, `POST /auth/register`, `POST /auth/login`, `POST /auth/recover`, `POST /sync/push`, `GET /sync/pull`.
+- `public/` — docroot público; `index.php` enruta `GET /health`, `POST /auth/register`, `POST /auth/login`, `POST /auth/recover`, `POST /sync/push`, `GET /sync/pull` y los canales binarios autenticados `POST/GET /photos/upload|download` y `POST/GET /logos/upload|download` (contrato: `shared/contracts/openapi.yaml`).
 - `src/` — `bootstrap.php` (PDO, JSON, auth por token bearer), `domain.php` (transiciones y derivaciones: Cotización, Trabajo, Informe, Cuenta de Cobro, Consolidado, Pagos/ajustes/Reembolsos, Inventario y Compras; numeración oficial `COT`/`TR`/`INF`/`CC`/`CONS`/`COM`), `auth.php`, `sync.php` (push/pull con idempotencia, conflictos y validaciones financieras/de inventario atómicas).
 - `migrations/` — scripts versionados `NNN_*.sql` aplicados por `tools/migrate.php` (tabla de control `schema_migrations`).
 - `tests/e2e.php` — verificación end-to-end del API con datos sintéticos; `tests/race.php` + `race_worker.php` — concurrencia determinista sobre el servidor.

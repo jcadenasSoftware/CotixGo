@@ -161,6 +161,211 @@ paths:
               schema: { $ref: '#/components/schemas/SyncPullResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /photos/upload:
+    post:
+      summary: Sube el binario de una foto de Trabajo
+      description: >-
+        Canal binario de `job_photo` (F4): los metadatos viajan por el sync
+        ordinario (`jobId`, `fileName`, `createdAt`, `deleted`); este endpoint
+        solo mueve el archivo. La entidad `job_photo` debe existir antes —
+        el cliente sube el binario tras el push aceptado del metadato.
+        Acepta cuerpo crudo o multipart (campo `photo`). La resubida del mismo
+        id reemplaza la variante previa (idempotencia de reintento).
+        Límites: máx. 8 MB, imagen real JPEG o PNG (`getimagesize`, nunca el
+        MIME declarado). El archivo vive en `storage/photos/<user_id>` fuera
+        del docroot; la autorización exige que la fila `job_photo` pertenezca
+        a la cuenta autenticada (otra cuenta recibe 409 como si no existiera).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: UUID de la entidad `job_photo` (36 caracteres).
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo]
+              properties:
+                photo: { type: string, format: binary }
+      responses:
+        '200':
+          description: Imagen almacenada.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, bytes]
+                properties:
+                  status: { type: string, example: ok }
+                  bytes: { type: integer, description: Tamaño recibido en bytes }
+        '400':
+          description: `id` sin formato UUID o cuerpo vacío (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: >-
+            `PHOTO_ENTITY_MISSING`: la entidad no existe aún o pertenece a
+            otra cuenta (sincronizar primero el metadato).
+            `PHOTO_DELETED`: la foto está tombstoned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: '`PHOTO_TOO_LARGE`: supera 8 MB.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: '`PHOTO_TYPE_INVALID`: el contenido no es JPEG ni PNG real.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /photos/download:
+    get:
+      summary: Descarga el binario de una foto de Trabajo
+      description: >-
+        Devuelve la imagen almacenada. `PHOTO_NOT_FOUND` (404) unifica los
+        casos "no existe", "de otra cuenta", "tombstoned" y "metadato sin
+        binario" — el cliente marca la tarjeta como no disponible y solo
+        reintenta de forma explícita.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Binario de la imagen.
+          headers:
+            Content-Type:
+              description: MIME real detectado en servidor (no el declarado).
+              schema: { type: string, enum: [image/jpeg, image/png] }
+            Cache-Control:
+              schema: { type: string, example: 'private, max-age=86400' }
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: '`PHOTO_NOT_FOUND`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /logos/upload:
+    post:
+      summary: Sube el binario del logo del perfil
+      description: >-
+        La referencia inmutable (`logo_<uuid>.<ext>`) viaja dentro del payload
+        JSON de `profile` por el sync ordinario; este endpoint solo mueve el
+        binario. Acepta cuerpo crudo o multipart (campo `logo`). Límites:
+        máx. 4 MB, imagen real JPEG/PNG/WebP y la extensión del ref debe
+        coincidir con el tipo real. El ref es inmutable: una segunda subida
+        responde 200 conservando el binario original (reintento seguro).
+        Aislamiento por directorio `storage/logos/<user_id>`; no hay URLs
+        públicas ni existencia verificable entre cuentas.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          description: >-
+            `logo_<uuid>.<png|jpg|jpeg|webp>` — expresión regular del
+            backend `/^logo_[0-9a-f-]{8,64}\.(png|jpg|jpeg|webp)$/`.
+          schema:
+            type: string
+            pattern: '^logo_[0-9a-f-]{8,64}\.(png|jpg|jpeg|webp)$'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [logo]
+              properties:
+                logo: { type: string, format: binary }
+      responses:
+        '200':
+          description: Imagen almacenada (o ya existente — inmutable).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, bytes]
+                properties:
+                  status: { type: string, example: ok }
+                  bytes: { type: integer }
+        '400':
+          description: '`ref` inválido o cuerpo vacío (`VALIDATION_ERROR`).'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413':
+          description: '`LOGO_TOO_LARGE`: supera 4 MB.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: >-
+            `LOGO_TYPE_INVALID`: no es JPEG/PNG/WebP real.
+            `LOGO_TYPE_MISMATCH`: la extensión del ref no coincide con el
+            contenido real.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /logos/download:
+    get:
+      summary: Descarga el binario del logo del perfil
+      description: >-
+        Devuelve el archivo del ref indicado dentro del directorio de la
+        cuenta autenticada. Refs inmutables: los snapshots antiguos siguen
+        apuntando a su archivo original; descarga bajo demanda.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^logo_[0-9a-f-]{8,64}\.(png|jpg|jpeg|webp)$'
+      responses:
+        '200':
+          description: Binario de la imagen.
+          headers:
+            Content-Type:
+              description: Por extensión del ref.
+              schema:
+                type: string
+                enum: [image/jpeg, image/png, image/webp]
+            Cache-Control:
+              schema: { type: string, example: 'private, max-age=31536000, immutable' }
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: '`LOGO_NOT_FOUND` (no existe en esta cuenta).'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -185,7 +390,7 @@ components:
         entity_type:
           type: string
           enum: [user, profile, client, service, retention_config, quote, quote_version,
-                 job, job_quote, job_activity, job_material,
+                 job, job_quote, job_activity, job_material, job_photo,
                  report, report_job, report_version,
                  collection_account, collection_method, payment, payment_assignment,
                  consolidated_collection, payment_adjustment, payment_refund,
