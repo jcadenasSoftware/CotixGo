@@ -46,6 +46,32 @@ function check(string $name, bool $cond, string $extra = ''): void
     }
 }
 
+/**
+ * Transporte binario (/photos/*, /logos/*): cuerpo crudo y respuesta cruda.
+ * Devuelve [código, cuerpo, cabeceras] — el cuerpo NO se decodifica como JSON.
+ */
+function httpBin(string $base, string $method, string $path, ?string $raw = null,
+    ?string $token = null, string $ctype = 'application/octet-stream'): array
+{
+    $headers = "Content-Type: $ctype\r\n";
+    if ($token !== null) {
+        $headers .= "Authorization: Bearer $token\r\n";
+    }
+    $opts = ['method' => $method, 'header' => $headers, 'ignore_errors' => true];
+    if ($raw !== null) {
+        $opts['content'] = $raw;
+    }
+    $ctx = stream_context_create(['http' => $opts]);
+    $resp = @file_get_contents($base . $path, false, $ctx);
+    $code = 0;
+    foreach ($http_response_header ?? [] as $h) {
+        if (preg_match('#HTTP/\S+\s+(\d+)#', $h, $m)) {
+            $code = (int) $m[1];
+        }
+    }
+    return [$code, $resp === false ? '' : $resp, $http_response_header ?? []];
+}
+
 $run = substr(bin2hex(random_bytes(4)), 0, 6);
 $email = "dev+$run@example.test";
 $uid = fn(string $p) => sprintf('%s-4000-8000-8000-%012d', substr($p, 0, 8), $run ? crc32($run . $p) % 1000000000000 : 0);
@@ -2343,5 +2369,176 @@ check('pr_replay_foreign_reference_scope',
     ($r['results'][0]['code'] ?? '') === 'FORBIDDEN_ENTITY'
     && ($r['results'][0]['forbidden_scope'] ?? '') === 'foreign_reference'
     && !isset($r['results'][0]['server_state']), json_encode($r));
+
+// ===== Canal binario de fotos de trabajo (/photos/*) =====
+// Contrato: metadatos por sync ordinario (entidad job_photo), binario por
+// /photos/upload|download con auth Bearer. Aislamiento por fila entities.user_id.
+// Imágenes reales mínimas (1x1) embebidas en base64.
+
+$png1 = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+$jpg1 = base64_decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AK//Z');
+$photoId = $u('f0f00001');
+$storageDir = __DIR__ . '/../storage/photos/' . $userId;
+
+// Sin auth → 401; id no uuid → 400; entidad aún no sincronizada → 409.
+[$c] = httpBin($base, 'POST', "/photos/upload?id=$photoId", $png1);
+check('photo_upload_sin_auth_401', $c === 401);
+
+[$c, $body] = httpBin($base, 'POST', '/photos/upload?id=no-es-uuid', $png1, $token);
+check('photo_upload_id_invalido_400', $c === 400
+    && str_contains($body, 'VALIDATION_ERROR'), $body);
+
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoId", $png1, $token);
+check('photo_upload_sin_entidad_409', $c === 409
+    && str_contains($body, 'PHOTO_ENTITY_MISSING'), $body);
+
+// job_photo con jobId inexistente → DEPENDENCY (requiere padre propio).
+$ops = [['operation_id' => $u('f0f00000'), 'entity_type' => 'job_photo', 'entity_id' => $photoId,
+    'type' => 'upsert', 'base_server_version' => 0,
+    'payload' => ['id' => $photoId, 'jobId' => $u('fffff002'), 'fileName' => "$photoId.jpg",
+        'deleted' => false, 'createdAt' => $now, 'updatedAt' => $now]]];
+[$c, $r] = http($base, 'POST', '/sync/push', ['device_id' => $device, 'operations' => $ops], $token);
+check('photo_sin_job_DEPENDENCY', ($r['results'][0]['status'] ?? '') === 'REJECTED'
+    && ($r['results'][0]['code'] ?? '') === 'DEPENDENCY', json_encode($r));
+
+// Metadato aceptado sobre $job1 (propio, ya sincronizado).
+$ops[0]['operation_id'] = $u('f0f00010');
+$ops[0]['payload']['jobId'] = $job1;
+[$c, $r] = http($base, 'POST', '/sync/push', ['device_id' => $device, 'operations' => $ops], $token);
+check('photo_metadato_APPLIED', ($r['results'][0]['status'] ?? '') === 'APPLIED', json_encode($r));
+$photoSv = (int) ($r['results'][0]['server_version'] ?? 0);
+
+// El metadato viaja por pull con el payload completo.
+[$c, $r] = http($base, 'GET', '/sync/pull?cursor=0', null, $token);
+$photoRow = array_values(array_filter($r['changes'] ?? [],
+    fn($x) => $x['entity_type'] === 'job_photo' && $x['entity_id'] === $photoId))[0] ?? null;
+check('photo_pull_metadato', $photoRow !== null
+    && ($photoRow['payload']['jobId'] ?? '') === $job1
+    && ($photoRow['payload']['fileName'] ?? '') === "$photoId.jpg"
+    && ($photoRow['payload']['deleted'] ?? true) === false, json_encode($photoRow));
+
+// Metadato sin binario todavía → 404 (cliente: descarga pendiente real).
+[$c] = httpBin($base, 'GET', "/photos/download?id=$photoId", null, $token);
+check('photo_download_sin_binario_404', $c === 404);
+
+// Binario que no es imagen real → 415; >8 MB → 413 (antes de validar tipo).
+$photoBad = $u('f0f00002');
+$ops = [['operation_id' => $u('f0f00020'), 'entity_type' => 'job_photo', 'entity_id' => $photoBad,
+    'type' => 'upsert', 'base_server_version' => 0,
+    'payload' => ['id' => $photoBad, 'jobId' => $job1, 'fileName' => "$photoBad.jpg",
+        'deleted' => false, 'createdAt' => $now, 'updatedAt' => $now]]];
+[$c, $r] = http($base, 'POST', '/sync/push', ['device_id' => $device, 'operations' => $ops], $token);
+check('photo_metadato_para_rechazos_APPLIED', ($r['results'][0]['status'] ?? '') === 'APPLIED', json_encode($r));
+
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoBad", 'esto-no-es-una-imagen', $token);
+check('photo_upload_noimagen_415', $c === 415
+    && str_contains($body, 'PHOTO_TYPE_INVALID'), $body);
+
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoBad", str_repeat("\0", 8 * 1024 * 1024 + 1), $token);
+check('photo_upload_grande_413', $c === 413
+    && str_contains($body, 'PHOTO_TOO_LARGE'), $body);
+
+// Subida correcta: 200 {status:ok,bytes} y el archivo aterriza fuera del docroot.
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoId", $png1, $token);
+check('photo_upload_ok_200', $c === 200 && str_contains($body, '"status":"ok"'), $body);
+check('photo_archivo_en_storage', count(glob("$storageDir/$photoId.*") ?: []) === 1,
+    json_encode(glob("$storageDir/$photoId.*")));
+
+// Descarga: mismo contenido que se subió, MIME real y caché privada.
+[$c, $body, $hdrs] = httpBin($base, 'GET', "/photos/download?id=$photoId", null, $token);
+check('photo_download_roundtrip', $c === 200 && $body === $png1, "code=$c bytes=" . strlen($body));
+check('photo_download_mime_real', count(array_filter($hdrs,
+    fn($h) => stripos($h, 'Content-Type: image/png') === 0)) === 1, json_encode($hdrs));
+check('photo_download_cache_privada', count(array_filter($hdrs,
+    fn($h) => stripos($h, 'Cache-Control: private') === 0)) === 1, json_encode($hdrs));
+
+[$c] = httpBin($base, 'GET', "/photos/download?id=$photoId");
+check('photo_download_sin_auth_401', $c === 401);
+
+// Aislamiento: la otra cuenta no ve ni puede sobrescribir el archivo ajeno.
+[$c] = httpBin($base, 'GET', "/photos/download?id=$photoId", null, $reg2['token']);
+check('photo_download_otra_cuenta_404', $c === 404);
+
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoId", $png1, $reg2['token']);
+check('photo_upload_otra_cuenta_409', $c === 409
+    && str_contains($body, 'PHOTO_ENTITY_MISSING'), $body);
+check('photo_storage_sin_fuga', count(glob(__DIR__ . "/../storage/photos/{$reg2['user_id']}/$photoId.*") ?: []) === 0);
+
+// Re-subida idempotente: reemplaza la variante previa (una sola extensión).
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoId", $jpg1, $token);
+check('photo_reupload_ok', $c === 200 && str_contains($body, '"status":"ok"'), $body);
+$files = glob("$storageDir/$photoId.*") ?: [];
+check('photo_reupload_variante_unica', count($files) === 1
+    && str_ends_with($files[0], '.jpeg'), json_encode($files));
+[$c, $body, $hdrs] = httpBin($base, 'GET', "/photos/download?id=$photoId", null, $token);
+check('photo_redownload_nuevo_contenido', $c === 200 && $body === $jpg1);
+
+// Segundo transporte documentado: multipart/form-data (campo 'photo').
+$boundary = '----e2e' . $run;
+$mp = "--$boundary\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"p.png\"\r\n"
+    . "Content-Type: image/png\r\n\r\n$png1\r\n--$boundary--\r\n";
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoBad", $mp, $token,
+    "multipart/form-data; boundary=$boundary");
+check('photo_upload_multipart_ok', $c === 200 && str_contains($body, '"status":"ok"'), $body);
+
+// Tombstone por sync: borra el binario y conserva la fila para propagar.
+$ops = [['operation_id' => $u('f0f00030'), 'entity_type' => 'job_photo', 'entity_id' => $photoId,
+    'type' => 'upsert', 'base_server_version' => $photoSv,
+    'payload' => ['id' => $photoId, 'jobId' => $job1, 'fileName' => "$photoId.jpg",
+        'deleted' => true, 'createdAt' => $now, 'updatedAt' => $now]]];
+[$c, $r] = http($base, 'POST', '/sync/push', ['device_id' => $device, 'operations' => $ops], $token);
+check('photo_tombstone_APPLIED', ($r['results'][0]['status'] ?? '') === 'APPLIED', json_encode($r));
+
+check('photo_tombstone_borra_binario', count(glob("$storageDir/$photoId.*") ?: []) === 0,
+    json_encode(glob("$storageDir/$photoId.*")));
+
+[$c] = httpBin($base, 'GET', "/photos/download?id=$photoId", null, $token);
+check('photo_download_borrada_404', $c === 404);
+
+[$c, $body] = httpBin($base, 'POST', "/photos/upload?id=$photoId", $png1, $token);
+check('photo_upload_sobre_borrada_409', $c === 409
+    && str_contains($body, 'PHOTO_DELETED'), $body);
+
+// El tombstone se propaga en el pull (deleted:true), no desaparece la fila.
+[$c, $r] = http($base, 'GET', '/sync/pull?cursor=0', null, $token);
+$photoRow = array_values(array_filter($r['changes'] ?? [],
+    fn($x) => $x['entity_type'] === 'job_photo' && $x['entity_id'] === $photoId))[0] ?? null;
+check('photo_tombstone_en_pull', ($photoRow['payload']['deleted'] ?? false) === true,
+    json_encode($photoRow));
+
+// ===== Canal binario de logos de perfil (/logos/*) =====
+// Ref inmutable logo_<id>.<ext> en el payload del perfil; aislamiento por
+// directorio por cuenta; el tipo real debe coincidir con la extensión.
+
+$logoRef = 'logo_' . $run . 'f0f000010002' . '.png';
+$logoDir = __DIR__ . '/../storage/logos/' . $userId;
+
+[$c] = httpBin($base, 'POST', "/logos/upload?ref=$logoRef", $png1);
+check('logo_upload_sin_auth_401', $c === 401);
+
+[$c, $body] = httpBin($base, 'POST', '/logos/upload?ref=no-es-ref.png', $png1, $token);
+check('logo_upload_ref_invalida_400', $c === 400
+    && str_contains($body, 'VALIDATION_ERROR'), $body);
+
+[$c, $body] = httpBin($base, 'POST', "/logos/upload?ref=$logoRef", $png1, $token);
+check('logo_upload_ok_200', $c === 200 && str_contains($body, '"status":"ok"'), $body);
+
+[$c, $body] = httpBin($base, 'GET', "/logos/download?ref=$logoRef", null, $token);
+check('logo_download_roundtrip', $c === 200 && $body === $png1);
+
+[$c] = httpBin($base, 'GET', "/logos/download?ref=$logoRef", null, $reg2['token']);
+check('logo_download_otra_cuenta_404', $c === 404);
+
+// Contenido real contradictorio con la extensión → 415 LOGO_TYPE_MISMATCH.
+$logoMismatch = str_replace('.png', '.jpg', $logoRef);
+[$c, $body] = httpBin($base, 'POST', "/logos/upload?ref=$logoMismatch", $png1, $token);
+check('logo_upload_mismatch_415', $c === 415
+    && str_contains($body, 'LOGO_TYPE_MISMATCH'), $body);
+
+// Ref inmutable: reintento de la misma subida no reemplaza el binario.
+[$c, $body] = httpBin($base, 'POST', "/logos/upload?ref=$logoRef", $png1, $token);
+check('logo_reupload_inmutable_200', $c === 200 && str_contains($body, '"status":"ok"'), $body);
+[$c, $body] = httpBin($base, 'GET', "/logos/download?ref=$logoRef", null, $token);
+check('logo_reupload_conserva_original', $c === 200 && $body === $png1);
 
 echo "\n$pass passed, $fail failed\n";

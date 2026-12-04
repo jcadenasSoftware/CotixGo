@@ -1,0 +1,40 @@
+Verificación del canal binario de fotos de trabajo — suite instrumentada
+PhotoSyncTest (7 pruebas), datos sintéticos, aislamiento D2 (e2e-*), backend
+local php -S + MariaDB. Ejecutado por `am instrument` (sin UTP: no desinstala
+la app ni toca datos existentes).
+
+Clase: com.cotixgo.app.PhotoSyncTest
+  - upload_afterMetadataAccepted_marksSyncedAndRoundTrips
+  - upload_neverRuns_beforeMetadataAccepted
+  - upload_transportFailure_keepsFlagsAndLocalFile_retrySucceeds
+  - pull_newPhotoMetadata_downloadsBinary
+  - pull_404_marksUnavailable_explicitRetryRecovers
+  - delete_pushesTombstone_andRemovesServerBinary
+  - pull_remoteTombstone_deletesLocalFileKeepsRow
+
+--- Emulador Pixel_8 (emulator-5554, apiBaseUrl http://10.0.2.2:8080) ---
+$ am instrument -w -e class com.cotixgo.app.PhotoSyncTest \
+    -e backend_url http://10.0.2.2:8080 \
+    com.cotixgo.app.test/androidx.test.runner.AndroidJUnitRunner
+
+com.cotixgo.app.PhotoSyncTest:.......
+Time: 40.491
+OK (7 tests)
+
+--- Xiaomi M2003J15SC (serial 021e6d4a0403, adb reverse tcp:8080) ---
+$ am instrument -w -e class com.cotixgo.app.PhotoSyncTest \
+    -e backend_url http://127.0.0.1:8080 \
+    com.cotixgo.app.test/androidx.test.runner.AndroidJUnitRunner
+
+com.cotixgo.app.PhotoSyncTest:.......
+Time: 17.343
+OK (7 tests)
+
+Notas de aislamiento verificadas tras la corrida en el Xiaomi:
+  - databases/ sin residuo e2e-* (0), shared_prefs/ sin residuo e2e-* (0)
+  - files/photos/ contiene solo el directorio del trabajo del usuario
+    (75a31f81-..., creado el 2026-11-09 antes de estas pruebas) intacto
+  - TestIsolation.assertProdUntouched: cotixgo.db, dbkey.bin, session y
+    secure prefs sin cambios en los 7 tests
+  - com.cotixgo.app.test desinstalado tras la corrida; com.cotixgo.app
+    quedó instalada (install -r conservó datos) y adb reverse removido
