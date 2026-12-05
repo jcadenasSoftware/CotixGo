@@ -59,3 +59,10 @@ entorno o cargando el config privado (el CLI sí recibe `putenv` del archivo).
 **Correo de recuperación:** pendiente — `mail_outbox` es solo un outbox local; el
 endpoint de restablecimiento y el proveedor SMTP siguen sin implementar
 (docs/03 registro 1.24 y nota de §4).
+
+Una vez desplegado, la app Android toma la URL de producción en build:
+`./gradlew assembleRelease -PCOTIXGO_API_BASE_URL=https://<host>/` (o env
+`COTIXGO_API_BASE_URL`). Sin esa propiedad la build release queda sin
+endpoint y la app lo informa como "servidor no configurado", conservando
+los datos locales. La URL es pública — no es un secreto — pero nunca debe
+versionarse una URL de desarrollo como endpoint release.

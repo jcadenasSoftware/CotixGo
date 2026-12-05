@@ -56,6 +56,12 @@ import com.cotixgo.app.data.SyncOperationEntity
 
 // ---------- Cuenta y sincronización ----------
 
+/** "5 dic 2026, 14:32" — hora local del dispositivo. */
+private fun lastSyncLabel(epochMs: Long): String =
+    java.time.Instant.ofEpochMilli(epochMs)
+        .atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("d MMM uuuu, HH:mm", java.util.Locale("es")))
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(
@@ -64,6 +70,7 @@ fun AccountScreen(
     pausedOps: Int,
     apiBaseUrl: String,
     syncing: Boolean,
+    lastSyncAt: Long = 0L,
     lastMessage: String?,
     onRegister: (name: String, email: String, pass: String) -> Unit,
     onLogin: (email: String, pass: String) -> Unit,
@@ -126,7 +133,7 @@ fun AccountScreen(
                 if (mode != "login") {
                     Text("Sin cuenta vinculada", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "El trabajo local sigue disponible sin conexión. Vincular una cuenta activa la sincronización con el servidor.",
+                        "Tus datos están solo en este dispositivo. El trabajo local sigue disponible sin conexión; vincular una cuenta activa la sincronización con el servidor y tus otros dispositivos.",
                         color = MaterialTheme.colorScheme.secondary,
                     )
                 }
@@ -225,9 +232,15 @@ fun AccountScreen(
                 Text("Cuenta vinculada", style = MaterialTheme.typography.titleMedium)
                 Text(boundEmail, color = MaterialTheme.colorScheme.secondary)
                 Text(
-                    "Pendientes: $pendingOps · Por revisar: $pausedOps",
+                    "Por enviar: $pendingOps · Por revisar: $pausedOps",
                     color = if (pausedOps > 0) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.secondary,
+                )
+                Text(
+                    if (lastSyncAt > 0) "Última sincronización: ${lastSyncLabel(lastSyncAt)}"
+                    else "Este dispositivo aún no ha sincronizado con tu cuenta.",
+                    color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.bodySmall,
                 )
                 Button(
                     onClick = onSyncNow,

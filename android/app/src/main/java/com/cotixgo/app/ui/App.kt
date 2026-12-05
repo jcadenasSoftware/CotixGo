@@ -1377,6 +1377,7 @@ private fun CotixGoNavHost(
                 val pausedCount by vm.pausedOps.collectAsStateWithLifecycle()
                 val baseUrl by vm.apiBaseUrl.collectAsStateWithLifecycle()
                 val syncing by vm.syncing.collectAsStateWithLifecycle()
+                val lastSyncAt by vm.lastSyncAt.collectAsStateWithLifecycle()
                 val message by vm.lastSyncMessage.collectAsStateWithLifecycle()
                 AccountScreen(
                     boundEmail = boundEmail,
@@ -1384,6 +1385,7 @@ private fun CotixGoNavHost(
                     pausedOps = pausedCount,
                     apiBaseUrl = baseUrl,
                     syncing = syncing,
+                    lastSyncAt = lastSyncAt,
                     lastMessage = message,
                     onRegister = { n, e, p -> vm.register(n, e, p) },
                     onLogin = { e, p -> vm.login(e, p) },

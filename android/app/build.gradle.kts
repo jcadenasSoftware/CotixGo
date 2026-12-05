@@ -22,10 +22,14 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Endpoint de producción PENDIENTE de configuración — vacío a
-            // propósito: la build release nunca debe usar localhost ni la
-            // URL de desarrollo. Completar al publicar el backend real.
-            buildConfigField("String", "API_BASE_URL", "\"\"")
+            // Endpoint de producción inyectable en build, sin versionar
+            // secretos: -PCOTIXGO_API_BASE_URL=… o env COTIXGO_API_BASE_URL.
+            // Vacío a propósito mientras no exista backend desplegado: la
+            // app nunca debe caer en localhost ni en la URL de desarrollo.
+            val prodUrl = providers.gradleProperty("COTIXGO_API_BASE_URL")
+                .orElse(providers.environmentVariable("COTIXGO_API_BASE_URL"))
+                .orElse("").get()
+            buildConfigField("String", "API_BASE_URL", "\"$prodUrl\"")
         }
         debug {
             buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8080\"")

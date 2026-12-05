@@ -241,10 +241,36 @@ class LogoSyncTest {
         assertTrue(fake.logoUploads >= 1)
         // Round-trip contra el backend real: el servidor devuelve lo subido.
         assertEquals(bytes.toList(), real.downloadLogo(ref)!!.toList())
+        // El ciclo exitoso deja marca de "última sincronización" visible en UI.
+        assertTrue("lastSyncAt marcado tras ciclo exitoso", session.lastSyncAt > 0)
 
         val uploads = fake.logoUploads
         sync.syncNow() // ya sincronizado: no vuelve a subir
         assertEquals(uploads, fake.logoUploads)
+    }
+
+    @Test
+    fun lastSyncAt_isScopedToBoundAccount_survivesRebind() = runBlocking {
+        // Un ciclo exitoso marca la fecha para la cuenta vinculada.
+        val ref = seedLocalLogo(syntheticPng(41))
+        repo.setProfileLogo(profile().id, ref)
+        sync.syncNow()
+        val marked = session.lastSyncAt
+        assertTrue("ciclo exitoso marca lastSyncAt", marked > 0)
+        val uid = session.accountUserId!!
+        val tok = session.token
+
+        // Otra identidad vinculada: la fecha de la cuenta anterior no se
+        // muestra (la marca vive bajo la clave de su cuenta).
+        session.accountUserId = "e2e-other-user"
+        assertEquals("fecha ajena nunca visible", 0L, session.lastSyncAt)
+
+        // Cerrar sesión y re-entrar a la MISMA cuenta: fecha conservada.
+        session.clearSession()
+        assertEquals("sin cuenta vinculada: sin fecha", 0L, session.lastSyncAt)
+        session.accountUserId = uid
+        session.token = tok
+        assertEquals(marked, session.lastSyncAt)
     }
 
     @Test
