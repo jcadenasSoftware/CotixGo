@@ -241,6 +241,8 @@ class LogoSyncTest {
         assertTrue(fake.logoUploads >= 1)
         // Round-trip contra el backend real: el servidor devuelve lo subido.
         assertEquals(bytes.toList(), real.downloadLogo(ref)!!.toList())
+        // El ciclo exitoso deja marca de "última sincronización" visible en UI.
+        assertTrue("lastSyncAt marcado tras ciclo exitoso", session.lastSyncAt > 0)
 
         val uploads = fake.logoUploads
         sync.syncNow() // ya sincronizado: no vuelve a subir

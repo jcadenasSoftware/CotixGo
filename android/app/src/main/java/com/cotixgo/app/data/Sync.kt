@@ -336,6 +336,12 @@ class Session(
     fun logoUploadDone(ref: String): Boolean = plain.getBoolean("logo_up:$ref", false)
     fun markLogoUploadDone(ref: String) { plain.edit().putBoolean("logo_up:$ref", true).apply() }
 
+    /** Epoch ms del último ciclo de sincronización completado con éxito;
+     *  0 = este dispositivo aún no sincronizó con la cuenta vinculada. */
+    var lastSyncAt: Long
+        get() = plain.getLong("last_sync_at", 0L)
+        set(v) = plain.edit().putLong("last_sync_at", v).apply()
+
     var apiBaseUrl: String
         // La URL guardada solo aplica en debug: una URL de desarrollo nunca
         // puede filtrarse a release, que siempre usa su endpoint compilado.
@@ -743,6 +749,7 @@ class SyncRepository(
         // Ídem para el logo del perfil: su referencia viaja en el payload
         // JSON del perfil; el binario viaja por /logos.
         syncLogoBinaries()
+        session.lastSyncAt = System.currentTimeMillis()
         return SyncSummary(pushed = pushed, paused = paused, pulled = pulled)
     }
 

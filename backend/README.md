@@ -29,3 +29,10 @@ Respuesta de `GET /health`: `{"status":"ok","service":"cotixgo-api"}`. La recupe
 ## Despliegue (Hostinger)
 
 El docroot del virtual host debe apuntar a `backend/public/`. El archivo `.htaccess` dirige todas las rutas al front controller.
+
+Una vez desplegado, la app Android toma la URL de producción en build:
+`./gradlew assembleRelease -PCOTIXGO_API_BASE_URL=https://<host>/` (o env
+`COTIXGO_API_BASE_URL`). Sin esa propiedad la build release queda sin
+endpoint y la app lo informa como "servidor no configurado", conservando
+los datos locales. La URL es pública — no es un secreto — pero nunca debe
+versionarse una URL de desarrollo como endpoint release.

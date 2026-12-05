@@ -102,6 +102,7 @@ class AppViewModel(
     val accountEmail = MutableStateFlow(sync.session.accountEmail)
     val apiBaseUrl = MutableStateFlow(sync.session.apiBaseUrl)
     val syncing = MutableStateFlow(false)
+    val lastSyncAt = MutableStateFlow(sync.session.lastSyncAt)
     val lastSyncMessage = MutableStateFlow<String?>(null)
 
     val pendingOps: StateFlow<Int> = sync.observePendingCount()
@@ -447,15 +448,23 @@ class AppViewModel(
             lastSyncMessage.value = "Vincula una cuenta para sincronizar."
             return
         }
+        if (sync.session.apiBaseUrl.isEmpty()) {
+            // Release sin endpoint configurado: no es un fallo de red; los
+            // cambios quedan en el dispositivo hasta que exista servidor.
+            lastSyncMessage.value =
+                "El servidor no está configurado en esta compilación; tu trabajo sigue guardado en este dispositivo."
+            return
+        }
         viewModelScope.launch {
             syncing.value = true
             try {
                 val s = sync.syncNow()
+                lastSyncAt.value = sync.session.lastSyncAt
                 lastSyncMessage.value =
                     "Sincronizado: ${s.pushed} enviadas, ${s.pulled} recibidas" +
                         if (s.paused > 0) ", ${s.paused} requieren atención" else "."
             } catch (e: Exception) {
-                lastSyncMessage.value = "Sin conexión con el servidor local; se reintentará."
+                lastSyncMessage.value = "Sin conexión con el servidor; se reintentará al sincronizar de nuevo."
             } finally {
                 syncing.value = false
             }
