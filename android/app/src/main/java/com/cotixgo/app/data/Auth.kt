@@ -55,12 +55,42 @@ class AuthRepository(
         }
     }
 
-    /** Recuperación local de prueba: el servidor registra en mail_outbox; no se envía correo. */
-    suspend fun recover(email: String): String = try {
+    /** Resultado de solicitar el código de recuperación: `accepted` indica
+     *  que el servidor aceptó el pedido (respuesta 200 genérica) y la UI
+     *  puede pasar a pedir el código; `message` es el texto a mostrar en
+     *  cualquier caso. */
+    data class RecoverOutcome(val accepted: Boolean, val message: String)
+
+    /** Solicita el código de recuperación: la respuesta exitosa es siempre
+     *  genérica (nunca revela si el correo está registrado). Si el servidor
+     *  no tiene envío de correo configurado responde RECOVERY_UNAVAILABLE —
+     *  mismo error para cualquier correo válido — y la UI no debe pasar a
+     *  la pantalla del código: no se aceptó ninguna entrega. */
+    suspend fun recover(email: String): RecoverOutcome = try {
         api.recover(email.trim())
-        "Si el correo existe, recibirás instrucciones de recuperación (simulado en desarrollo local)."
+        RecoverOutcome(true,
+            "Si el correo está registrado, recibirás un código de un solo uso. Revisa tu bandeja e ingrésalo con tu nueva contraseña.")
     } catch (e: ApiException) {
-        e.message ?: "No se pudo procesar la recuperación."
+        when (e.errorCode) {
+            "RECOVERY_UNAVAILABLE" -> RecoverOutcome(false,
+                "La recuperación por correo no está disponible temporalmente. Inténtalo más tarde.")
+            else -> RecoverOutcome(false, e.message ?: "No se pudo procesar la recuperación.")
+        }
+    } catch (e: Exception) {
+        RecoverOutcome(false, connError())
+    }
+
+    /** Restablece la contraseña con el código recibido por correo.
+     *  null = éxito; texto = error legible sin revelar existencia de cuenta. */
+    suspend fun resetPassword(email: String, code: String, password: String): String? = try {
+        api.resetPassword(email.trim(), code.trim(), password)
+        null
+    } catch (e: ApiException) {
+        when (e.errorCode) {
+            "RESET_TOO_MANY_ATTEMPTS" -> "Demasiados intentos; solicita un código nuevo."
+            "RESET_EXPIRED" -> "El código expiró; solicita uno nuevo."
+            else -> e.message ?: "El código es inválido o ya no está vigente."
+        }
     } catch (e: Exception) {
         connError()
     }

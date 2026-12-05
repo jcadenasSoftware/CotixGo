@@ -489,8 +489,25 @@ class AppViewModel(
         }
     }
 
+    /** Marca que la solicitud de código fue aceptada por el servidor (la
+     *  pantalla puede pasar a pedir el código). Se reinicia en cada
+     *  solicitud para que una aceptación nueva siempre propague. */
+    val recoveryCodeSent = MutableStateFlow(false)
+
     fun recover(email: String) {
-        viewModelScope.launch { lastSyncMessage.value = auth.recover(email) }
+        viewModelScope.launch {
+            recoveryCodeSent.value = false
+            val res = auth.recover(email)
+            lastSyncMessage.value = res.message
+            recoveryCodeSent.value = res.accepted
+        }
+    }
+
+    fun resetPassword(email: String, code: String, pass: String) {
+        viewModelScope.launch {
+            lastSyncMessage.value = auth.resetPassword(email, code, pass)
+                ?: "Contraseña restablecida. Inicia sesión con tu nueva contraseña."
+        }
     }
 
     fun switchAccount(currentPass: String, newEmail: String, newPass: String, confirmed: Boolean) {
