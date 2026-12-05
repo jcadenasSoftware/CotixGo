@@ -17,7 +17,20 @@ putenv('COTIXGO_DB_DSN=mysql:host=127.0.0.1;dbname=REEMPLAZAR_DB;charset=utf8mb4
 putenv('COTIXGO_DB_USER=REEMPLAZAR_USUARIO');
 putenv('COTIXGO_DB_PASS=REEMPLAZAR_PASSWORD');
 
-// Correo (recuperación de contraseña). Por defecto 'outbox' (simulado).
+// Entorno lógico: production | dev | test. Cualquier otro valor (o su
+// ausencia) se trata como producción — los drivers de correo simulados
+// (outbox, test-fail) solo existen fuera de producción.
+putenv('COTIXGO_ENV=production');
+
+// Recuperación de contraseña — OBLIGATORIO para que el servicio opere.
+// Secreto del HMAC-SHA-256 de los códigos de un solo uso; sin él (o con
+// menos de 16 caracteres) /auth/recover y /auth/reset responden
+// RECOVERY_UNAVAILABLE y jamás se persiste un código con hash sin clave.
+// Generar: php -r "echo bin2hex(random_bytes(32));"
+// putenv('COTIXGO_RECOVERY_PEPPER=REEMPLAZAR_CON_64_HEX');
+
+// Correo (recuperación de contraseña). 'auto' detecta smtp si hay
+// credenciales; 'outbox' es simulado y queda prohibido en producción.
 // putenv('COTIXGO_MAIL_DRIVER=smtp');
 // putenv('COTIXGO_SMTP_HOST=smtp.hostinger.com');
 // putenv('COTIXGO_SMTP_PORT=465');

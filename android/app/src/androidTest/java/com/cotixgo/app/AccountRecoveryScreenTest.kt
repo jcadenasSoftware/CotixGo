@@ -1,6 +1,7 @@
 package com.cotixgo.app
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
@@ -19,10 +20,11 @@ import org.junit.runner.RunWith
 
 /**
  * UI instrumentada del flujo de recuperación de contraseña: solicitud de
- * código con respuesta genérica, formulario de restablecimiento con
- * validación de código/contraseña/confirmación y callback a la capa de datos.
- * Sin red: la pantalla solo emite callbacks; el contrato de auth está
- * cubierto por el e2e del backend.
+ * código con respuesta genérica, avance al formulario SOLO cuando el
+ * servidor aceptó el pedido (recoveryRequested), aviso de servicio no
+ * disponible permaneciendo en el formulario, y validación de
+ * código/contraseña/confirmación. Sin red: la pantalla solo emite
+ * callbacks; el contrato de auth está cubierto por el e2e del backend.
  */
 @RunWith(AndroidJUnit4::class)
 class AccountRecoveryScreenTest {
@@ -30,10 +32,14 @@ class AccountRecoveryScreenTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
+    private val recoveryRequested = mutableStateOf(false)
+
     private fun screen(
+        lastMessage: String? = null,
         onRecover: (String) -> Unit = {},
         onReset: (String, String, String) -> Unit = { _, _, _ -> },
     ) {
+        recoveryRequested.value = false
         compose.setContent {
             CotixGoTheme {
                 AccountScreen(
@@ -42,11 +48,12 @@ class AccountRecoveryScreenTest {
                     pausedOps = 0,
                     apiBaseUrl = "http://10.0.2.2:8080",
                     syncing = false,
-                    lastMessage = null,
+                    lastMessage = lastMessage,
                     onRegister = { _, _, _ -> },
                     onLogin = { _, _ -> },
                     onRecover = onRecover,
                     onResetPassword = onReset,
+                    recoveryRequested = recoveryRequested.value,
                     onSyncNow = {},
                     onSwitchAccount = { _, _, _, _ -> },
                     onSetBaseUrl = {},
@@ -62,11 +69,20 @@ class AccountRecoveryScreenTest {
         compose.onNodeWithText("Recuperar acceso").performClick()
     }
 
+    /** Escribe el correo, pulsa "Enviar código" y simula que el servidor
+     *  aceptó el pedido — lo que hace el VM al recibir el 200 genérico. */
+    private fun requestCodeAccepted(email: String = "e2e@synthetic.local") {
+        compose.onNodeWithText("Correo").performTextInput(email)
+        compose.onNodeWithText("Enviar código").performClick()
+        recoveryRequested.value = true
+        compose.waitForIdle()
+    }
+
     /** El botón de envío: el título de la sección lleva el mismo texto. */
     private val resetButton = hasText("Restablecer contraseña") and hasClickAction()
 
     @Test
-    fun recover_solicitaCorreo_yAvanzaAReset() {
+    fun recover_solicitaCorreo_yAvanzaSoloSiAceptada() {
         var requested = ""
         screen(onRecover = { requested = it })
         goToRecover()
@@ -76,7 +92,14 @@ class AccountRecoveryScreenTest {
         compose.onNodeWithText("Enviar código").assertIsEnabled().performClick()
 
         assertEquals("e2e@synthetic.local", requested)
-        // La pantalla avanza al formulario de restablecimiento.
+        // Sin confirmación del servidor la pantalla NO avanza: sigue el
+        // formulario de solicitud y no hay campos de código todavía.
+        compose.onNodeWithText("Enviar código").assertExists()
+        compose.onNode(resetButton).assertDoesNotExist()
+
+        recoveryRequested.value = true
+        compose.waitForIdle()
+
         compose.onNode(resetButton).assertExists()
         compose.onNodeWithText("Código de 6 dígitos").assertExists()
         compose.onNodeWithText("Contraseña nueva").assertExists()
@@ -84,12 +107,29 @@ class AccountRecoveryScreenTest {
     }
 
     @Test
+    fun recover_servicioNoDisponible_permaneceConAviso() {
+        screen(lastMessage =
+            "La recuperación por correo no está disponible temporalmente. Inténtalo más tarde.")
+        goToRecover()
+        compose.onNodeWithText("Correo").performTextInput("e2e@synthetic.local")
+        compose.onNodeWithText("Enviar código").performClick()
+
+        // recoveryRequested sigue en false: no se aceptó entrega → no hay
+        // paso a la pantalla del código; el aviso del servidor se muestra.
+        compose.onNodeWithText("Enviar código").assertExists()
+        compose.onNode(resetButton).assertDoesNotExist()
+        compose.onNodeWithText(
+            "La recuperación por correo no está disponible temporalmente. Inténtalo más tarde.",
+            substring = true,
+        ).assertExists()
+    }
+
+    @Test
     fun reset_validaCampos_yDisparaCallback() {
         var got: Triple<String, String, String>? = null
         screen(onReset = { e, c, p -> got = Triple(e, c, p) })
         goToRecover()
-        compose.onNodeWithText("Correo").performTextInput("e2e@synthetic.local")
-        compose.onNodeWithText("Enviar código").performClick()
+        requestCodeAccepted()
 
         // Botón bloqueado hasta que todo sea válido.
         compose.onNode(resetButton).assertIsNotEnabled()
@@ -114,8 +154,7 @@ class AccountRecoveryScreenTest {
         var got: Triple<String, String, String>? = null
         screen(onReset = { e, c, p -> got = Triple(e, c, p) })
         goToRecover()
-        compose.onNodeWithText("Correo").performTextInput("e2e@synthetic.local")
-        compose.onNodeWithText("Enviar código").performClick()
+        requestCodeAccepted()
 
         compose.onNodeWithText("Código de 6 dígitos").performTextInput("123456")
         compose.onNodeWithText("Contraseña nueva").performTextInput("nueva-pass-9")
@@ -129,9 +168,10 @@ class AccountRecoveryScreenTest {
     fun reset_solicitarOtroCodigo_vuelveARecover() {
         screen()
         goToRecover()
-        compose.onNodeWithText("Correo").performTextInput("e2e@synthetic.local")
-        compose.onNodeWithText("Enviar código").performClick()
+        requestCodeAccepted()
         compose.onNodeWithText("Solicitar otro código").performClick()
         compose.onNodeWithText("Enviar código").assertExists()
+        // Un flag ya consumido no vuelve a empujar a reset sin un pedido nuevo.
+        compose.onNode(resetButton).assertDoesNotExist()
     }
 }

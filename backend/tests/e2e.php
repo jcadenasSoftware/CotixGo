@@ -2578,14 +2578,21 @@ check('binarios_sin_residuales', $residual === []
     json_encode($residual));
 
 // ============================ Recuperación de contraseña ============================
-// Flujo real: /auth/recover emite código de un solo uso (solo hash en
-// recovery_codes) y lo "envía" por el driver configurado (outbox simulado
-// aquí); /auth/reset lo consume. La lectura del outbox es solo del harness —
-// la API nunca lo expone. Segunda URL opcional ($argv[2]): un servidor con
-// COTIXGO_RECOVERY_TTL_SECONDS pequeño para el caso de expiración.
+// Flujo real: /auth/recover emite código de un solo uso (solo HMAC-SHA-256
+// bajo COTIXGO_RECOVERY_PEPPER en recovery_codes) y lo "envía" por el driver
+// configurado (outbox simulado aquí — solo vale fuera de producción);
+// /auth/reset lo consume. La lectura del outbox es solo del harness — la API
+// nunca lo expone. URLs opcionales (env E2E_BASE_* o $argv[2] para la de
+// TTL corto): servidor con COTIXGO_RECOVERY_TTL_SECONDS pequeño
+// (E2E_BASE_TTL), con driver test-fail (E2E_BASE_FAIL), sin pepper
+// (E2E_BASE_NOPEPPER), en COTIXGO_ENV=production con outbox explícito
+// (E2E_BASE_PROD_OUTBOX) y en producción sin driver (E2E_BASE_PROD_AUTO).
+// E2E_RECOVERY_PEPPER debe coincidir con la clave de los servidores de
+// prueba (valor de prueba, no un secreto real).
 {
     $run = substr(bin2hex(random_bytes(4)), 0, 8);
     $recEmail = "recovery+$run@example.test";
+    $pepper = getenv('E2E_RECOVERY_PEPPER') ?: 'e2e-pepper-pruebas-0001';
     $outboxCount = fn(string $em): int =>
         (int) $pdo->query('SELECT COUNT(*) FROM mail_outbox WHERE email = ' . $pdo->quote($em))->fetchColumn();
     $lastCode = function (string $em) use ($pdo): ?string {
@@ -2615,6 +2622,15 @@ check('binarios_sin_residuales', $residual === []
     $code1 = $lastCode($recEmail);
     check('recover_emite_codigo', $c === 200 && ($r['status'] ?? '') === 'ok' && $code1 !== null,
         json_encode($r));
+
+    // HMAC con clave del servidor: lo persistido NO es el SHA-256 plano del
+    // código (10^6 combinaciones offline) sino su HMAC-SHA-256 bajo el
+    // pepper configurado — exactamente el valor que el endpoint compara.
+    $storedHash = (string) $pdo->query('SELECT code_hash FROM recovery_codes WHERE user_id = '
+        . $pdo->quote($recUserId) . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
+    check('recover_hash_hmac_no_sha256_plano', $code1 !== null
+        && $storedHash !== hash('sha256', $code1)
+        && $storedHash === hash_hmac('sha256', $code1, $pepper));
 
     // Enfriamiento: segunda solicitud inmediata no emite ni escribe (silencio).
     [$c, $r] = http($base, 'POST', '/auth/recover', ['email' => $recEmail]);
@@ -2647,6 +2663,16 @@ check('binarios_sin_residuales', $residual === []
     check('reset_codigo_reusado', $c === 400 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'),
         json_encode($r));
 
+    // Guardia atómica a nivel SQL: la actualización condicional que consume
+    // el código (used_at IS NULL) sobre un código ya consumido afecta 0
+    // filas — es lo que hace fallar a un competidor que llega tarde dentro
+    // de su propia transacción (ver además tests/recovery_race.php).
+    $consumedId = (int) $pdo->query('SELECT id FROM recovery_codes WHERE user_id = '
+        . $pdo->quote($recUserId) . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
+    $guard = $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL');
+    $guard->execute([nowUtc(), $consumedId]);
+    check('reset_consumo_condicional_0_filas', $guard->rowCount() === 0);
+
     // Bloqueo por intentos: 5 códigos malos sobre el código vigente de otra
     // cuenta → la sexta vez (aun correcta) da RESET_TOO_MANY_ATTEMPTS.
     [$c, $reg4] = http($base, 'POST', '/auth/register',
@@ -2671,7 +2697,7 @@ check('binarios_sin_residuales', $residual === []
         && str_contains($r['error']['code'] ?? '', 'RESET_TOO_MANY_ATTEMPTS'), json_encode($r));
 
     // Expiración: solo si se pasa la URL de un servidor con TTL corto.
-    $baseShort = $argv[2] ?? '';
+    $baseShort = getenv('E2E_BASE_TTL') ?: ($argv[2] ?? '');
     if ($baseShort !== '') {
         [$c, $reg5] = http($baseShort, 'POST', '/auth/register',
             ['email' => "expired+$run@example.test", 'password' => 'pass-x-1', 'name' => 'Exp Bot']);
@@ -2686,6 +2712,84 @@ check('binarios_sin_residuales', $residual === []
             && str_contains($r['error']['code'] ?? '', 'RESET_EXPIRED'), json_encode($r));
     } else {
         echo "SKIP reset_codigo_expirado (sin URL de TTL corto en argv[2])\n";
+    }
+
+    // Envío fallido (driver test-fail): respuesta uniforme 200 — el fallo
+    // de infraestructura no puede delatar que la cuenta existe — y el
+    // código emitido queda invalidado (nadie lo recibió).
+    $baseFail = getenv('E2E_BASE_FAIL') ?: '';
+    if ($baseFail !== '') {
+        $failEmail = "failmail+$run@example.test";
+        [$c, $reg6] = http($baseFail, 'POST', '/auth/register',
+            ['email' => $failEmail, 'password' => 'pass-f-1', 'name' => 'Fail Bot']);
+        check('failmail_register', $c === 200);
+        $failUserId = $reg6['user_id'] ?? '';
+        [$c, $r] = http($baseFail, 'POST', '/auth/recover', ['email' => $failEmail]);
+        check('failmail_recover_200_uniforme', $c === 200 && ($r['status'] ?? '') === 'ok',
+            json_encode($r));
+        $row = $pdo->query('SELECT used_at FROM recovery_codes WHERE user_id = '
+            . $pdo->quote($failUserId) . ' ORDER BY id DESC LIMIT 1')->fetch();
+        check('failmail_codigo_invalidado', $row !== false && $row['used_at'] !== null,
+            json_encode($row));
+        check('failmail_outbox_vacio', $outboxCount($failEmail) === 0);
+        [$c, $r] = http($baseFail, 'POST', '/auth/reset',
+            ['email' => $failEmail, 'code' => '000000', 'password' => 'nueva-f-1']);
+        check('failmail_reset_invalid', $c === 400
+            && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'), json_encode($r));
+    } else {
+        echo "SKIP failmail_* (sin E2E_BASE_FAIL)\n";
+    }
+
+    // Sin pepper: el servicio queda no disponible y no emite ni persiste
+    // nada — nunca un código con hash sin clave.
+    $baseNoPepper = getenv('E2E_BASE_NOPEPPER') ?: '';
+    if ($baseNoPepper !== '') {
+        $npEmail = "nopepper+$run@example.test";
+        [$c, $reg7] = http($baseNoPepper, 'POST', '/auth/register',
+            ['email' => $npEmail, 'password' => 'pass-n-1', 'name' => 'NoPepper Bot']);
+        check('nopepper_register', $c === 200);
+        $npUserId = $reg7['user_id'] ?? '';
+        [$c, $r] = http($baseNoPepper, 'POST', '/auth/recover', ['email' => $npEmail]);
+        check('nopepper_recover_503', $c === 503
+            && ($r['error']['code'] ?? '') === 'RECOVERY_UNAVAILABLE', json_encode($r));
+        check('nopepper_sin_filas',
+            (int) $pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE user_id = '
+                . $pdo->quote($npUserId))->fetchColumn() === 0
+            && $outboxCount($npEmail) === 0);
+        [$c, $r] = http($baseNoPepper, 'POST', '/auth/reset',
+            ['email' => $npEmail, 'code' => '123456', 'password' => 'nueva-n-1']);
+        check('nopepper_reset_503', $c === 503
+            && ($r['error']['code'] ?? '') === 'RECOVERY_UNAVAILABLE', json_encode($r));
+    } else {
+        echo "SKIP nopepper_* (sin E2E_BASE_NOPEPPER)\n";
+    }
+
+    // Producción: outbox explícito se rechaza (nunca códigos en claro) y,
+    // sin driver real, /auth/recover responde 503 uniforme para cualquier
+    // correo válido sin consultar la cuenta ni escribir nada.
+    foreach ([['E2E_BASE_PROD_OUTBOX', 'prodoutbox'], ['E2E_BASE_PROD_AUTO', 'prodauto']] as [$envVar, $tag]) {
+        $baseProd = getenv($envVar) ?: '';
+        if ($baseProd === '') {
+            echo "SKIP {$tag}_* (sin $envVar)\n";
+            continue;
+        }
+        $pEmail = "$tag+$run@example.test";
+        [$c, $regP] = http($baseProd, 'POST', '/auth/register',
+            ['email' => $pEmail, 'password' => 'pass-p-1', 'name' => 'Prod Bot']);
+        check("{$tag}_register", $c === 200);
+        $pUserId = $regP['user_id'] ?? '';
+        [$c, $rKnown] = http($baseProd, 'POST', '/auth/recover', ['email' => $pEmail]);
+        check("{$tag}_recover_503", $c === 503
+            && ($rKnown['error']['code'] ?? '') === 'RECOVERY_UNAVAILABLE', json_encode($rKnown));
+        // Uniforme: correo registrado y correo inexistente → mismo estado y cuerpo.
+        [$c, $rUnknown] = http($baseProd, 'POST', '/auth/recover',
+            ['email' => "nadie-$tag-$run@example.test"]);
+        check("{$tag}_respuesta_uniforme", $c === 503 && $rUnknown === $rKnown,
+            json_encode($rUnknown));
+        check("{$tag}_sin_filas",
+            (int) $pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE user_id = '
+                . $pdo->quote($pUserId))->fetchColumn() === 0
+            && $outboxCount($pEmail) === 0);
     }
 }
 

@@ -94,12 +94,53 @@ function recoveryCfg(string $key, int $default): int
     return $v > 0 ? $v : $default;
 }
 
+/**
+ * Secreto del hash de códigos (COTIXGO_RECOVERY_PEPPER): vive solo en el
+ * config privado del servidor/entorno — nunca en Git, logs ni respuestas.
+ * Un código de 6 dígitos tiene solo 10^6 combinaciones: con SHA-256 plano
+ * bastaría una copia de recovery_codes para probarlas todas fuera de
+ * línea; el HMAC con clave del servidor cierra esa vía. Mínimo 16
+ * caracteres; si falta o es inválido, el servicio queda NO disponible —
+ * jamás se emite ni persiste un código con hash sin clave.
+ */
+function recoveryPepper(): ?string
+{
+    $p = getenv('COTIXGO_RECOVERY_PEPPER');
+    return (is_string($p) && strlen($p) >= 16) ? $p : null;
+}
+
+/** HMAC-SHA-256 del código bajo la clave del servidor (null si no hay). */
+function recoveryCodeHash(string $code): ?string
+{
+    $pepper = recoveryPepper();
+    return $pepper === null ? null : hash_hmac('sha256', $code, $pepper);
+}
+
+/**
+ * Puerta de disponibilidad del servicio de recuperación: exige un driver
+ * de correo con entrega real configurada (los simulados no cuentan en
+ * producción) y el secreto de hash. Se evalúa ANTES de consultar la cuenta
+ * para que la respuesta 503 sea idéntica para cualquier correo válido.
+ */
+function recoveryUnavailable(): void
+{
+    fail(503, 'RECOVERY_UNAVAILABLE',
+        'La recuperación por correo no está disponible temporalmente. Inténtalo más tarde.');
+}
+
 function handleRecover(): void
 {
     $in = jsonBody();
     $email = trim((string) ($in['email'] ?? ''));
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         fail(400, 'VALIDATION_ERROR', 'Email no válido.');
+    }
+
+    // Sin entrega real de correo o sin secreto de hash: misma respuesta
+    // para cualquier correo válido, sin emitir código ni escribir nada y
+    // sin consultar si la cuenta existe (no hay enumeración posible).
+    if (mailDriver() === null || recoveryPepper() === null) {
+        recoveryUnavailable();
     }
 
     $pdo = db();
@@ -131,16 +172,25 @@ function handleRecover(): void
 
         if ($allowed) {
             $ttl = recoveryCfg('TTL_SECONDS', 900);
-            // Código CSPRNG de un solo uso; se guarda solo su SHA-256.
+            // Código CSPRNG de un solo uso; se guarda solo su HMAC-SHA-256
+            // bajo la clave privada del servidor (verificada arriba).
             $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $pdo->prepare(
                 'INSERT INTO recovery_codes (user_id, code_hash, request_ip, expires_at, created_at)
                  VALUES (?, ?, ?, ?, ?)'
             )->execute([
-                $userId, hash('sha256', $code), $ip,
+                $userId, recoveryCodeHash($code), $ip,
                 gmdate('Y-m-d H:i:s', time() + $ttl), nowUtc(),
             ]);
-            sendRecoveryMail($email, $code, intdiv($ttl, 60));
+            $codeId = (int) $pdo->lastInsertId();
+            if (!sendRecoveryMail($email, $code, intdiv($ttl, 60))) {
+                // El envío falló: se invalida el código para que no quede
+                // uno activo que nadie recibió. La respuesta sigue siendo
+                // el mismo 200 — un 503 solo para esta dirección revelaría
+                // que la cuenta existe (el fallo se anota en el log).
+                $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
+                    ->execute([nowUtc(), $codeId]);
+            }
         }
     }
     // Respuesta uniforme: nunca revela si el correo existe ni si se emitió.
@@ -158,6 +208,12 @@ function handleResetPassword(): void
         fail(400, 'VALIDATION_ERROR', 'Email válido, código y contraseña de al menos 6 caracteres son obligatorios.');
     }
 
+    // Sin secreto de hash ningún código puede validarse: misma respuesta de
+    // servicio no disponible, antes de consultar la cuenta.
+    if (recoveryPepper() === null) {
+        recoveryUnavailable();
+    }
+
     $pdo = db();
     $stmt = $pdo->prepare('SELECT id FROM users WHERE email = ?');
     $stmt->execute([$email]);
@@ -166,32 +222,49 @@ function handleResetPassword(): void
     if ($user === false) {
         $generic();
     }
+    $codeHash = recoveryCodeHash($code);
 
-    $q = $pdo->prepare('SELECT * FROM recovery_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1');
+    // Lectura y consumo del código dentro de UNA transacción con bloqueo de
+    // fila (FOR UPDATE, InnoDB/MariaDB): dos solicitudes concurrentes con el
+    // mismo código se serializan aquí y solo una puede llegar al consumo.
+    $pdo->beginTransaction();
+    $q = $pdo->prepare('SELECT * FROM recovery_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE');
     $q->execute([$user['id']]);
     $rc = $q->fetch();
     if ($rc === false || $rc['used_at'] !== null) {
+        $pdo->rollBack();
         $generic();
     }
 
     $maxAttempts = recoveryCfg('MAX_ATTEMPTS', 5);
     if ((int) $rc['attempts'] >= $maxAttempts) {
+        $pdo->rollBack();
         fail(400, 'RESET_TOO_MANY_ATTEMPTS', 'Demasiados intentos; solicita un código nuevo.');
     }
-    if (!hash_equals($rc['code_hash'], hash('sha256', $code))) {
+    if (!hash_equals($rc['code_hash'], $codeHash)) {
+        // El contador de intentos incorrectos se confirma aunque el
+        // restablecimiento falle (forma parte del bloqueo anti fuerza bruta).
         $pdo->prepare('UPDATE recovery_codes SET attempts = attempts + 1 WHERE id = ?')
             ->execute([$rc['id']]);
+        $pdo->commit();
         $generic();
     }
     if (strtotime($rc['expires_at'] . ' UTC') <= time()) {
+        $pdo->rollBack();
         fail(400, 'RESET_EXPIRED', 'El código expiró; solicita uno nuevo.');
     }
 
+    // Consumo atómico: la actualización condicional debe tocar exactamente
+    // una fila — si un competidor ganó la carrera tras nuestro SELECT, 0
+    // filas afectadas hacen fallar este intento antes de tocar nada más.
+    $upd = $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL');
+    $upd->execute([nowUtc(), $rc['id']]);
+    if ($upd->rowCount() !== 1) {
+        $pdo->rollBack();
+        $generic();
+    }
     // Éxito: un solo uso, nueva contraseña con el mismo algoritmo existente
     // y cierre de todas las sesiones (el restablecimiento invalida tokens).
-    $pdo->beginTransaction();
-    $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
-        ->execute([nowUtc(), $rc['id']]);
     $pdo->prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
         ->execute([password_hash($password, PASSWORD_DEFAULT), nowUtc(), $user['id']]);
     $pdo->prepare('DELETE FROM auth_tokens WHERE user_id = ?')->execute([$user['id']]);

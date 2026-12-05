@@ -55,15 +55,29 @@ class AuthRepository(
         }
     }
 
-    /** Solicita el código de recuperación: la respuesta es siempre genérica
-     *  (nunca revela si el correo está registrado). */
-    suspend fun recover(email: String): String = try {
+    /** Resultado de solicitar el código de recuperación: `accepted` indica
+     *  que el servidor aceptó el pedido (respuesta 200 genérica) y la UI
+     *  puede pasar a pedir el código; `message` es el texto a mostrar en
+     *  cualquier caso. */
+    data class RecoverOutcome(val accepted: Boolean, val message: String)
+
+    /** Solicita el código de recuperación: la respuesta exitosa es siempre
+     *  genérica (nunca revela si el correo está registrado). Si el servidor
+     *  no tiene envío de correo configurado responde RECOVERY_UNAVAILABLE —
+     *  mismo error para cualquier correo válido — y la UI no debe pasar a
+     *  la pantalla del código: no se aceptó ninguna entrega. */
+    suspend fun recover(email: String): RecoverOutcome = try {
         api.recover(email.trim())
-        "Si el correo está registrado, recibirás un código de un solo uso. Revisa tu bandeja e ingrésalo con tu nueva contraseña."
+        RecoverOutcome(true,
+            "Si el correo está registrado, recibirás un código de un solo uso. Revisa tu bandeja e ingrésalo con tu nueva contraseña.")
     } catch (e: ApiException) {
-        e.message ?: "No se pudo procesar la recuperación."
+        when (e.errorCode) {
+            "RECOVERY_UNAVAILABLE" -> RecoverOutcome(false,
+                "La recuperación por correo no está disponible temporalmente. Inténtalo más tarde.")
+            else -> RecoverOutcome(false, e.message ?: "No se pudo procesar la recuperación.")
+        }
     } catch (e: Exception) {
-        connError()
+        RecoverOutcome(false, connError())
     }
 
     /** Restablece la contraseña con el código recibido por correo.

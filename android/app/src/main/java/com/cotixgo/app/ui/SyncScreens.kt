@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -76,6 +77,7 @@ fun AccountScreen(
     onLogin: (email: String, pass: String) -> Unit,
     onRecover: (email: String) -> Unit,
     onResetPassword: (email: String, code: String, pass: String) -> Unit = { _, _, _ -> },
+    recoveryRequested: Boolean = false,
     onSyncNow: () -> Unit,
     onSwitchAccount: (currentPass: String, newEmail: String, newPass: String, confirmed: Boolean) -> Unit,
     onSetBaseUrl: (String) -> Unit,
@@ -93,6 +95,16 @@ fun AccountScreen(
     var confirmed by remember { mutableStateOf(false) }
     var baseUrl by remember { mutableStateOf(apiBaseUrl) }
     val loginMode = boundEmail == null && mode == "login"
+
+    // El paso a ingresar el código solo ocurre cuando el servidor aceptó la
+    // solicitud (recoveryRequested false→true): si la recuperación no está
+    // disponible, el usuario se queda en el formulario con el aviso.
+    LaunchedEffect(recoveryRequested) {
+        if (recoveryRequested && mode == "recover") {
+            code = ""
+            mode = "reset"
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -218,11 +230,8 @@ fun AccountScreen(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Done,
                             ))
-                        Button(onClick = {
-                            onRecover(email)
-                            code = ""
-                            mode = "reset"
-                        }, modifier = Modifier.fillMaxWidth(),
+                        Button(onClick = { onRecover(email) },
+                            modifier = Modifier.fillMaxWidth(),
                             enabled = email.contains('@')) {
                             Text("Enviar código")
                         }

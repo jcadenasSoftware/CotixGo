@@ -87,13 +87,21 @@ paths:
       summary: Solicitar código de recuperación de contraseña
       description: >-
         Si el correo está registrado, genera un código de 6 dígitos de un
-        solo uso (CSPRNG; el servidor guarda solo su SHA-256) y lo envía por
-        el driver de correo configurado (`COTIXGO_MAIL_DRIVER`: `outbox`
-        simulado por defecto, `mail` o `smtp`). Caducidad 15 min, máx. 5
-        intentos por código, enfriamiento de 60 s entre emisiones, máx. 3
-        códigos/hora por cuenta y 20/hora por IP — los límites se aplican en
-        silencio. **Siempre devuelve 200** con el mismo cuerpo, tanto si la
-        cuenta existe como si no: nunca revela el registro ni la emisión.
+        solo uso (CSPRNG; el servidor guarda solo su HMAC-SHA-256 bajo la
+        clave privada `COTIXGO_RECOVERY_PEPPER`) y lo envía por el driver de
+        correo configurado (`COTIXGO_MAIL_DRIVER`: `auto` por defecto →
+        `smtp` si hay credenciales, `outbox` solo en `COTIXGO_ENV=dev|test`;
+        `mail` explícito; los simulados `outbox`/`test-fail` están prohibidos
+        en producción). Caducidad 15 min, máx. 5 intentos por código,
+        enfriamiento de 60 s entre emisiones, máx. 3 códigos/hora por cuenta
+        y 20/hora por IP — los límites se aplican en silencio. **Siempre
+        devuelve 200** con el mismo cuerpo, tanto si la cuenta existe como
+        si no — incluido el caso de envío fallido (el código se invalida
+        para no quedar activo sin que nadie lo reciba): nunca revela el
+        registro ni la emisión. Si el servicio no puede entregar correo
+        (producción sin driver real, o falta el secreto de hash) responde
+        **503 `RECOVERY_UNAVAILABLE`** con el mismo cuerpo para cualquier
+        correo válido, antes de consultar la cuenta y sin escribir nada.
       requestBody:
         required: true
         content:
@@ -113,6 +121,13 @@ paths:
                 properties:
                   status: { type: string, example: ok }
         '400': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: >-
+            Recuperación no disponible temporalmente (`RECOVERY_UNAVAILABLE`):
+            respuesta uniforme para cualquier correo válido.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /auth/reset:
     post:
@@ -120,13 +135,20 @@ paths:
       description: >-
         Consume el código de un solo uso emitido por `POST /auth/recover` y
         fija la contraseña nueva (mismo algoritmo de hash del sistema
-        existente). Errores uniformes que no enumeran cuentas: `RESET_INVALID`
-        para código incorrecto, inexistente o ya usado; `RESET_EXPIRED` cuando
-        el código correcto caducó; `RESET_TOO_MANY_ATTEMPTS` tras 5 fallos
-        (el código queda bloqueado y hay que pedir uno nuevo). En el éxito se
-        marca el código como usado y **se invalidan todos los tokens** de la
-        cuenta — la contraseña anterior deja de funcionar y cada dispositivo
-        debe iniciar sesión de nuevo.
+        existente). La lectura y el consumo son atómicos: la fila del código
+        se bloquea con `SELECT ... FOR UPDATE` y el consumo es una
+        actualización condicional `used_at IS NULL` que debe afectar
+        exactamente una fila — dos solicitudes concurrentes con el mismo
+        código se serializan y solo una puede completar el cambio. Errores
+        uniformes que no enumeran cuentas: `RESET_INVALID` para código
+        incorrecto, inexistente, ya usado o consumo ganado por otra
+        solicitud; `RESET_EXPIRED` cuando el código correcto caducó;
+        `RESET_TOO_MANY_ATTEMPTS` tras 5 fallos (el código queda bloqueado y
+        hay que pedir uno nuevo). Si falta el secreto de hash del servidor
+        responde **503 `RECOVERY_UNAVAILABLE`** antes de consultar la
+        cuenta. En el éxito se marca el código como usado y **se invalidan
+        todos los tokens** de la cuenta — la contraseña anterior deja de
+        funcionar y cada dispositivo debe iniciar sesión de nuevo.
       requestBody:
         required: true
         content:
@@ -148,6 +170,13 @@ paths:
                 properties:
                   status: { type: string, example: ok }
         '400': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: >-
+            Recuperación no disponible (`RECOVERY_UNAVAILABLE`): sin secreto
+            de hash configurado ningún código puede validarse.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /sync/push:
     post:

@@ -1379,6 +1379,7 @@ private fun CotixGoNavHost(
                 val syncing by vm.syncing.collectAsStateWithLifecycle()
                 val lastSyncAt by vm.lastSyncAt.collectAsStateWithLifecycle()
                 val message by vm.lastSyncMessage.collectAsStateWithLifecycle()
+                val recoveryRequested by vm.recoveryCodeSent.collectAsStateWithLifecycle()
                 AccountScreen(
                     boundEmail = boundEmail,
                     pendingOps = pending,
@@ -1391,6 +1392,7 @@ private fun CotixGoNavHost(
                     onLogin = { e, p -> vm.login(e, p) },
                     onRecover = { vm.recover(it) },
                     onResetPassword = { e, c, p -> vm.resetPassword(e, c, p) },
+                    recoveryRequested = recoveryRequested,
                     onSyncNow = { vm.syncNow() },
                     onSwitchAccount = { cp, ne, np, c -> vm.switchAccount(cp, ne, np, c) },
                     onSetBaseUrl = { vm.setBaseUrl(it) },

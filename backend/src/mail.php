@@ -3,16 +3,27 @@
 declare(strict_types=1);
 
 /**
- * Envío de correo CotixGo. El driver se elige por COTIXGO_MAIL_DRIVER:
+ * Envío de correo CotixGo. El driver efectivo se resuelve en mailDriver():
  *
- *   outbox (por defecto): registra en mail_outbox — servicio de correo
- *       simulado para desarrollo y pruebas. No sale correo real.
- *   mail:  PHP mail() a través del MTA local del hosting (sendmail/exim).
+ *   auto (por defecto): smtp si hay credenciales configuradas; en
+ *       desarrollo/pruebas cae a 'outbox'; en producción sin credenciales
+ *       NO hay driver (el servicio de recuperación responde no disponible).
  *   smtp:  PHPMailer con credenciales del archivo privado del hosting
  *          (fuera del docroot y de Git): COTIXGO_SMTP_HOST / _PORT /
  *          _SECURE (ssl|tls) / _USER / _PASS y remitente COTIXGO_MAIL_FROM
  *          / _FROMNAME. El autoload se configura con
  *          COTIXGO_PHPMAILER_AUTOLOAD (por defecto ~/vendor/autoload.php).
+ *   mail:  PHP mail() a través del MTA local del hosting (sendmail/exim);
+ *          solo si se elige explícitamente.
+ *   outbox: registra en mail_outbox — servicio de correo SIMULADO para
+ *          desarrollo y pruebas (guarda el cuerpo, incluido el código en
+ *          claro). PROHIBIDO en producción: aunque se pida explícito, se
+ *          ignora y el servicio queda no disponible.
+ *   test-fail: simulado que siempre falla — solo pruebas (verifica el
+ *          camino de envío rechazado). También prohibido en producción.
+ *
+ * El entorno lógico es COTIXGO_ENV: solo 'dev' o 'test' habilitan los
+ * drivers simulados; cualquier otro valor (o su ausencia) es producción.
  *
  * Ningún driver registra credenciales ni el cuerpo del correo en logs; los
  * fallos de envío se anotan solo por mensaje, sin datos sensibles.
@@ -20,10 +31,47 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/bootstrap.php';
 
+/** Entorno lógico: 'dev'|'test' solo si se declara; lo demás es producción. */
+function cotixgoEnv(): string
+{
+    $e = strtolower(trim((string) (getenv('COTIXGO_ENV') ?: 'production')));
+    return in_array($e, ['dev', 'test'], true) ? $e : 'production';
+}
+
+/**
+ * Driver de correo efectivo, o null si no hay entrega real configurada.
+ * Fuera de producción el simulado 'outbox' es el fallback; en producción
+ * solo cuentan 'smtp' o 'mail' explícitos (o smtp autodetectado por
+ * credenciales presentes). Los drivers simulados jamás resuelven en
+ * producción — así un código de recuperación nunca queda escrito en claro
+ * en mail_outbox de producción ni se finge una entrega que no existe.
+ */
+function mailDriver(): ?string
+{
+    $env = cotixgoEnv();
+    $driver = strtolower(trim((string) (getenv('COTIXGO_MAIL_DRIVER') ?: 'auto')));
+
+    if ($driver === 'auto') {
+        if ((string) getenv('COTIXGO_SMTP_HOST') !== ''
+            && (string) getenv('COTIXGO_SMTP_USER') !== '') {
+            $driver = 'smtp';
+        } else {
+            $driver = $env === 'production' ? '' : 'outbox';
+        }
+    }
+    if (in_array($driver, ['outbox', 'test-fail'], true)) {
+        return $env === 'production' ? null : $driver;
+    }
+    return in_array($driver, ['mail', 'smtp'], true) ? $driver : null;
+}
+
 /** Envía el correo; true si el driver aceptó la entrega, false si falló. */
 function mailSend(string $to, string $subject, string $body): bool
 {
-    $driver = getenv('COTIXGO_MAIL_DRIVER') ?: 'outbox';
+    $driver = mailDriver();
+    if ($driver === null) {
+        return false;
+    }
     try {
         switch ($driver) {
             case 'mail':
@@ -35,7 +83,10 @@ function mailSend(string $to, string $subject, string $body): bool
             case 'smtp':
                 return mailSendSmtp($to, $subject, $body);
 
-            default: // 'outbox' — correo simulado
+            case 'test-fail': // simulado que siempre falla (solo dev/test)
+                return false;
+
+            default: // 'outbox' — correo simulado (solo dev/test)
                 db()->prepare('INSERT INTO mail_outbox (email, subject, body, created_at) VALUES (?, ?, ?, ?)')
                     ->execute([$to, $subject, $body, nowUtc()]);
                 return true;
