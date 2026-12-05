@@ -96,8 +96,12 @@ paths:
         respuesta no distingue correo registrado de desconocido. Drivers
         (`COTIXGO_MAIL_DRIVER`): `auto` por defecto → `smtp` si hay
         credenciales, `outbox` solo en `COTIXGO_ENV=dev|test`; `mail`
-        explícito; los simulados `outbox`/`test-fail` están prohibidos en
-        producción. Caducidad 15 min, máx. 5 intentos por código,
+        explícito; los simulados `outbox`/`test-fail`/`test-crash` están
+        prohibidos en producción. Entrega **al menos una vez**: SMTP no
+        ofrece clave de idempotencia; si el transporte acepta y el proceso
+        muere antes de confirmar, el reintento reenvía el mismo mensaje
+        (mismo código, mismo `Message-ID` `mailq-<id>` — jamás un código
+        nuevo). Caducidad 15 min, máx. 5 intentos por código,
         enfriamiento de 60 s entre emisiones, máx. 3 códigos/hora por cuenta
         y 20/hora por IP — los límites se aplican en silencio. **Siempre
         devuelve 200** con el mismo cuerpo, tanto si la cuenta existe como

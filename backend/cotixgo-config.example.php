@@ -44,7 +44,10 @@ putenv('COTIXGO_ENV=production');
 
 // Cola de correo (entrega asíncrona — el transporte no corre dentro de la
 // solicitud HTTP). Drenaje: post-respuesta cuando el SAPI lo permite +
-// worker por cron de hPanel (tools/mail_worker.php). Valores por defecto:
+// worker por cron de hPanel (tools/mail_worker.php). Entrega AL MENOS UNA
+// VEZ: SMTP no tiene idempotencia; si el worker muere tras la aceptación
+// y antes de marcar 'sent', el reintento reenvía el MISMO correo (mismo
+// código y Message-ID — nunca un código nuevo). Valores por defecto:
 // putenv('COTIXGO_MAILQ_MAX_ATTEMPTS=4');     // fallos antes de dead + invalidar el código
 // putenv('COTIXGO_MAILQ_RETRY_SECONDS=300');  // espera entre reintentos
 // putenv('COTIXGO_MAILQ_BATCH=25');           // correos por pasada del worker

@@ -21,6 +21,9 @@ declare(strict_types=1);
  *          ignora y el servicio queda no disponible.
  *   test-fail: simulado que siempre falla — solo pruebas (verifica el
  *          camino de envío rechazado). También prohibido en producción.
+ *   test-crash: simulado que ACEPTA el correo (lo registra en mail_outbox)
+ *          y termina el proceso antes de marcar la fila 'sent' — reproduce
+ *          la ventana de duplicación. Solo pruebas; prohibido en producción.
  *
  * El entorno lógico es COTIXGO_ENV: solo 'dev' o 'test' habilitan los
  * drivers simulados; cualquier otro valor (o su ausencia) es producción.
@@ -31,6 +34,16 @@ declare(strict_types=1);
  * hPanel) o el drenaje post-respuesta de /auth/recover cuando el SAPI
  * permite cerrarla y seguir. Así el tiempo de respuesta no revela si el
  * correo existe.
+ *
+ * SEMÁNTICA DE ENTREGA: AL MENOS UNA VEZ (at-least-once). SMTP no ofrece
+ * clave de idempotencia — no existe entrega exactamente-una-vez. Si el
+ * proceso muere tras la aceptación del transporte y antes de marcar la
+ * fila 'sent', la siguiente pasada reenvía el MISMO mensaje (mismo código:
+ * el payload cifrado no cambia — un reenvío nunca emite un código nuevo).
+ * El correo lleva un Message-ID determinista por fila de cola como pista
+ * de deduplicación best-effort (algunos proveedores la honran; SMTP no lo
+ * garantiza). Peor caso real: el usuario recibe dos copias del mismo
+ * código — molestia, no un riesgo de seguridad.
  *
  * Ningún driver registra credenciales ni el cuerpo del correo en logs; los
  * fallos de envío se anotan solo por mensaje, sin datos sensibles.
@@ -66,14 +79,18 @@ function mailDriver(): ?string
             $driver = $env === 'production' ? '' : 'outbox';
         }
     }
-    if (in_array($driver, ['outbox', 'test-fail'], true)) {
+    if (in_array($driver, ['outbox', 'test-fail', 'test-crash'], true)) {
         return $env === 'production' ? null : $driver;
     }
     return in_array($driver, ['mail', 'smtp'], true) ? $driver : null;
 }
 
-/** Envía el correo; true si el driver aceptó la entrega, false si falló. */
-function mailSend(string $to, string $subject, string $body): bool
+/**
+ * Envía el correo; true si el driver aceptó la entrega, false si falló.
+ * $messageId es el Message-ID determinista de la fila de cola — pista de
+ * deduplicación best-effort (ver semántica at-least-once arriba).
+ */
+function mailSend(string $to, string $subject, string $body, ?string $messageId = null): bool
 {
     $driver = mailDriver();
     if ($driver === null) {
@@ -84,14 +101,21 @@ function mailSend(string $to, string $subject, string $body): bool
             case 'mail':
                 $from = getenv('COTIXGO_MAIL_FROM') ?: 'noreply@localhost';
                 $headers = 'From: ' . $from . "\r\n"
-                    . 'Content-Type: text/plain; charset=UTF-8';
+                    . 'Content-Type: text/plain; charset=UTF-8'
+                    . ($messageId !== null ? "\r\n" . 'Message-ID: ' . $messageId : '');
                 return mail($to, $subject, $body, $headers);
 
             case 'smtp':
-                return mailSendSmtp($to, $subject, $body);
+                return mailSendSmtp($to, $subject, $body, $messageId);
 
             case 'test-fail': // simulado que siempre falla (solo dev/test)
                 return false;
+
+            case 'test-crash': // simulado: transporte acepta y el proceso
+                // muere antes de marcar 'sent' (ventana de duplicación).
+                db()->prepare('INSERT INTO mail_outbox (email, subject, body, created_at) VALUES (?, ?, ?, ?)')
+                    ->execute([$to, $subject, $body, nowUtc()]);
+                exit(1);
 
             default: // 'outbox' — correo simulado (solo dev/test)
                 db()->prepare('INSERT INTO mail_outbox (email, subject, body, created_at) VALUES (?, ?, ?, ?)')
@@ -105,7 +129,7 @@ function mailSend(string $to, string $subject, string $body): bool
     }
 }
 
-function mailSendSmtp(string $to, string $subject, string $body): bool
+function mailSendSmtp(string $to, string $subject, string $body, ?string $messageId = null): bool
 {
     $autoload = getenv('COTIXGO_PHPMAILER_AUTOLOAD')
         ?: (getenv('HOME') ?: '/home/u775031495') . '/vendor/autoload.php';
@@ -127,6 +151,12 @@ function mailSendSmtp(string $to, string $subject, string $body): bool
     $mail->CharSet = 'UTF-8';
     $from = getenv('COTIXGO_MAIL_FROM') ?: ($mail->Username ?: 'noreply@localhost');
     $mail->setFrom($from, getenv('COTIXGO_MAIL_FROMNAME') ?: 'CotixGo');
+    // Message-ID determinista por fila de cola: un reintento del mismo correo
+    // repite el mismo identificador — pista de deduplicación para
+    // proveedores que la honran (SMTP no la exige).
+    if ($messageId !== null) {
+        $mail->MessageID = $messageId;
+    }
     $mail->addAddress($to);
     $mail->Subject = $subject;
     $mail->Body = $body;
@@ -135,15 +165,24 @@ function mailSendSmtp(string $to, string $subject, string $body): bool
 }
 
 /** Correo de recuperación con el código de un solo uso. */
-function sendRecoveryMail(string $email, string $code, int $ttlMinutes): bool
+function sendRecoveryMail(string $email, string $code, int $ttlMinutes, ?string $messageId = null): bool
 {
     return mailSend(
         $email,
         'CotixGo — Tu código de recuperación',
         "Tu código de recuperación CotixGo es: $code\n\n"
             . "Válido por $ttlMinutes minutos, de un solo uso.\n"
-            . "Si no solicitaste este código, ignora este mensaje."
+            . "Si no solicitaste este código, ignora este mensaje.",
+        $messageId
     );
+}
+
+/** Message-ID determinista de la fila de cola (estable entre reintentos). */
+function mailQueueMessageId(int $queueId): string
+{
+    $from = (string) (getenv('COTIXGO_MAIL_FROM') ?: '');
+    $domain = str_contains($from, '@') ? substr($from, strrpos($from, '@') + 1) : 'cotixgo.local';
+    return sprintf('<mailq-%d@%s>', $queueId, $domain);
 }
 
 // ============================ Cola de correo ============================
@@ -229,9 +268,18 @@ function mailQueueCfg(string $key, int $default): int
  * Drena la cola: procesa hasta N entregas pendientes y vencidas.
  * Devuelve conteos ['sent','dead','retried','skipped'].
  *
- * - GET_LOCK serializa workers (cron + drenaje post-respuesta pueden
- *   coincidir; solo uno trabaja a la vez).
+ * - GET_LOCK serializa workers: el cron de hPanel y el drenaje
+ *   post-respuesta compiten por el mismo lock — solo uno trabaja a la
+ *   vez, así que ninguna fila activa se procesa simultáneamente.
  * - Reclamo atómico pending→sending: ningún reintento duplica un correo.
+ * - Recuperación de 'sending' huérfanos: solo se ejecuta ya con el lock
+ *   tomado — cualquier fila 'sending' visible aquí pertenece a un worker
+ *   muerto (uno vivo seguiría reteniendo el lock y esta pasada no correría).
+ * - ENTREGA AL MENOS UNA VEZ: SMTP no ofrece clave de idempotencia. Si el
+ *   proceso muere entre la aceptación del transporte y el marcado 'sent',
+ *   la fila queda 'sending', la siguiente pasada la reencola y el MISMO
+ *   correo (mismo código, mismo Message-ID) sale otra vez — duplicado
+ *   acotado a esa ventana, nunca un código nuevo.
  * - Un correo de recuperación cuyo código ya se consumió o caducó pasa a
  *   'dead' sin enviarse (entregarlo sería inútil y confuso).
  * - Tras COTIXGO_MAILQ_MAX_ATTEMPTS fallos (def. 4, con espera
@@ -251,7 +299,11 @@ function mailDrainQueue(): array
         if (mailDriver() === null) {
             return $stats;
         }
-        // Reencolar envíos 'sending' abandonados por un worker muerto.
+        // Reencolar envíos 'sending' huérfanos: bajo GET_LOCK, toda fila
+        // 'sending' visible es de un worker muerto — si ese worker siguió
+        // adelante tras aceptar el transporte pero antes de marcar 'sent',
+        // este reencolado produce UN reenvío del mismo mensaje (mismo
+        // código y Message-ID), que es el precio del at-least-once.
         $pdo->exec("UPDATE mail_queue SET status = 'pending' WHERE status = 'sending'");
 
         $maxAttempts = mailQueueCfg('MAX_ATTEMPTS', 4);
@@ -310,8 +362,9 @@ function mailDrainQueue(): array
             $ttlMin = $rcRow !== null
                 ? max(1, (int) ceil((strtotime($rcRow['expires_at'] . ' UTC') - time()) / 60))
                 : 15;
+            $messageId = mailQueueMessageId($id);
             $sent = match ($row['kind']) {
-                'recovery' => sendRecoveryMail((string) $row['email'], $plain, $ttlMin),
+                'recovery' => sendRecoveryMail((string) $row['email'], $plain, $ttlMin, $messageId),
                 default => false,
             };
             if ($sent) {

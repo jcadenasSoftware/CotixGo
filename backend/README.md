@@ -59,7 +59,18 @@ def. 300 s) hasta `COTIXGO_MAILQ_MAX_ATTEMPTS` (def. 4); entonces la entrega
 muere (`dead`) **y el código se invalida** — nunca queda un código activo
 que nadie recibió. Un correo cuyo código ya se consumió o caducó pasa a
 `dead` sin enviarse. Una fila de cola por código (`UNIQUE recovery_code_id`)
-+ reclamo atómico `pending→sending` impiden duplicados.
++ reclamo atómico `pending→sending` impiden filas/envíos paralelos.
+
+**Semántica de entrega: AL MENOS UNA VEZ.** SMTP no ofrece clave de
+idempotencia — no existe exactamente-una-vez. Si el worker muere entre la
+aceptación del transporte y el marcado `sent`, la fila queda `sending` y la
+siguiente pasada (bajo `GET_LOCK`, que garantiza que el reclamante murió)
+la reencola y reenvía **el mismo correo** — mismo código (el payload
+cifrado no cambia; un reintento jamás emite un código nuevo) y mismo
+`Message-ID` determinista `mailq-<id>` como pista de deduplicación
+best-effort para proveedores que la honran. Ventana de duplicación real:
+aceptación SMTP → marca `sent` (milisegundos). Peor caso: el usuario recibe
+dos copias del mismo código — molestia, no un riesgo.
 
 Seguridad del código:
 

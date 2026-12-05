@@ -2831,6 +2831,42 @@ check('binarios_sin_residuales', $residual === []
         echo "SKIP failmail_* / deadmail_* (sin E2E_BASE_FAIL)\n";
     }
 
+    // Interrupción post-aceptación: el transporte acepta el correo y el
+    // worker muere antes de marcar 'sent' → la fila queda 'sending' y el
+    // outbox ya tiene una copia. La siguiente pasada reencola el huérfano
+    // y REENVÍA el mismo mensaje (at-least-once — SMTP no tiene clave de
+    // idempotencia): mismo código, misma fila, sin recovery_codes nuevo.
+    $crashEmail = "crashmail+$run@example.test";
+    [$c, $regC] = http($base, 'POST', '/auth/register',
+        ['email' => $crashEmail, 'password' => 'pass-c-1', 'name' => 'Crash Bot']);
+    check('crashmail_register', $c === 200);
+    $crashUserId = $regC['user_id'] ?? '';
+    [$c] = http($base, 'POST', '/auth/recover', ['email' => $crashEmail]);
+    check('crashmail_encolado', count($queueRows($crashUserId)) === 1);
+    $runMailWorker('test-crash'); // acepta en mail_outbox y exit(1) antes de 'sent'
+    $cRows = $queueRows($crashUserId);
+    check('crashmail_worker_muere_en_sending', count($cRows) === 1
+        && ($cRows[0]['status'] ?? '') === 'sending' && $outboxCount($crashEmail) === 1,
+        json_encode($cRows));
+    $codeCrash = $lastCode($crashEmail);
+    // Siguiente pasada: el huérfano 'sending' se reencola y se entrega otra
+    // vez — duplicado acotado a la ventana aceptar→marcar; el MISMO código
+    // (el payload cifrado no cambia) y jamás un código nuevo.
+    $runMailWorker('outbox');
+    $cRows = $queueRows($crashUserId);
+    check('crashmail_reintento_mismo_codigo', count($cRows) === 1
+        && ($cRows[0]['status'] ?? '') === 'sent' && $outboxCount($crashEmail) === 2
+        && $lastCode($crashEmail) !== null && $lastCode($crashEmail) === $codeCrash
+        && (int) $pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE user_id = '
+            . $pdo->quote($crashUserId))->fetchColumn() === 1, json_encode($cRows));
+    // Una tercera pasada no produce más copias.
+    $runMailWorker('outbox');
+    check('crashmail_sin_tercera_copia', $outboxCount($crashEmail) === 2);
+    // El código reenviado sigue siendo el original y funciona en /auth/reset.
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $crashEmail, 'code' => (string) $codeCrash, 'password' => 'nueva-c-1']);
+    check('crashmail_codigo_reset_ok', $c === 200 && ($r['status'] ?? '') === 'ok', json_encode($r));
+
     // Sin pepper: el servicio queda no disponible y no emite ni persiste
     // nada — nunca un código con hash sin clave.
     $baseNoPepper = getenv('E2E_BASE_NOPEPPER') ?: '';
