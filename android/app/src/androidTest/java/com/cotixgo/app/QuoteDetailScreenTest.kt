@@ -106,6 +106,23 @@ class QuoteDetailScreenTest {
     }
 
     @Test
+    fun issued_showsSharePdfAndNextStep() {
+        detail(quote("EMITIDA", emittedVersion = 1), emittedSnap)
+        // El recorrido guía: compartir el PDF antes de registrar la respuesta.
+        compose.onNodeWithText("Compartir PDF").assertExists()
+        compose.onNodeWithText("Siguiente paso:", substring = true).assertExists()
+    }
+
+    @Test
+    fun approved_showsCreateJobNextStep() {
+        detail(quote("APROBADA", emittedVersion = 1), emittedSnap)
+        compose.onNodeWithText("Crear trabajo").assertExists()
+        compose.onNodeWithText(
+            "Siguiente paso: crea el trabajo", substring = true,
+        ).assertExists()
+    }
+
+    @Test
     fun issued_missingSnapshot_showsClearMessage() {
         detail(quote("EMITIDA", emittedVersion = 1), null)
         compose.onNodeWithText(

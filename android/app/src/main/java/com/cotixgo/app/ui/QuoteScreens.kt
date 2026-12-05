@@ -93,6 +93,18 @@ import com.cotixgo.app.data.ServiceInput
 import com.cotixgo.app.data.UserEntity
 import java.time.LocalDate
 
+/** Par de colores (fondo/texto) por estado — misma asignación en lista,
+ *  detalle y tarjeta de siguiente paso, según la paleta CotixGo. */
+@Composable
+private fun statusColors(status: QuoteStatus): Pair<Color, Color> = when (status) {
+    QuoteStatus.EMITIDA -> CotixGoBlueSoft to CotixGoBlue
+    QuoteStatus.APROBADA -> CotixGoGreenSoft to CotixGoGreen
+    QuoteStatus.RECHAZADA, QuoteStatus.VENCIDA ->
+        MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.surfaceVariant to
+        MaterialTheme.colorScheme.onSurfaceVariant
+}
+
 private fun label(status: QuoteStatus): String = when (status) {
     QuoteStatus.BORRADOR -> "Borrador"
     QuoteStatus.EMITIDA -> "Emitida"
@@ -203,14 +215,7 @@ fun QuotesListScreen(
 @Composable
 private fun QuoteListCard(quote: QuoteEntity, onClick: () -> Unit) {
     val effective = quote.effectiveStatus()
-    val (statusBg, statusFg) = when (effective) {
-        QuoteStatus.EMITIDA -> CotixGoBlueSoft to CotixGoBlue
-        QuoteStatus.APROBADA -> CotixGoGreenSoft to CotixGoGreen
-        QuoteStatus.RECHAZADA, QuoteStatus.VENCIDA ->
-            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.surfaceVariant to
-            MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val (statusBg, statusFg) = statusColors(effective)
     val number = quote.officialNumber ?: quote.provisionalNumber
     val expiryText = when (effective) {
         QuoteStatus.VENCIDA -> "Vencida: ${dashboardDayLabel(quote.expiryDateEpochDay)}"
@@ -1113,13 +1118,7 @@ fun QuoteDetailScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                val (chipBg, chipFg) = when (effective) {
-                    QuoteStatus.EMITIDA -> Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
-                    QuoteStatus.APROBADA -> Color(0xFFD1FAE5) to Color(0xFF065F46)
-                    QuoteStatus.RECHAZADA -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
-                    QuoteStatus.VENCIDA -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
-                    else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-                }
+                val (chipBg, chipFg) = statusColors(effective)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1290,6 +1289,9 @@ fun QuoteDetailScreen(
                 )
             }
             item {
+                QuoteNextStepCard(effective)
+            }
+            item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     when (effective) {
                         QuoteStatus.BORRADOR -> {
@@ -1346,10 +1348,27 @@ fun QuoteDetailScreen(
                                     }
                                 }) { Text("Reintentar descarga") }
                             } else {
-                                OutlinedButton(
-                                    onClick = { printQuotePdf(pdfCtx, s) },
-                                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                                ) { Text("Vista previa PDF") }
+                                var shareFailed by remember { mutableStateOf(false) }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { printQuotePdf(pdfCtx, s) },
+                                        modifier = Modifier.weight(1f).height(52.dp),
+                                    ) { Text("Vista previa PDF") }
+                                    OutlinedButton(
+                                        onClick = { shareFailed = !shareQuotePdf(pdfCtx, s) },
+                                        modifier = Modifier.weight(1f).height(52.dp),
+                                    ) { Text("Compartir PDF") }
+                                }
+                                if (shareFailed) {
+                                    Text(
+                                        "No se pudo compartir el archivo; usa Vista previa PDF para guardarlo o imprimirlo.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1424,6 +1443,36 @@ fun QuoteDetailScreen(
                 }
             }
         }
+    }
+}
+
+/** Tarjeta "siguiente paso" según el estado efectivo: guía el recorrido
+ *  sin ocultar el resto de acciones válidas. Colores del chip de estado. */
+@Composable
+private fun QuoteNextStepCard(status: QuoteStatus) {
+    val text = when (status) {
+        QuoteStatus.BORRADOR ->
+            "Siguiente paso: emite la cotización para generar el PDF que compartirás con el cliente."
+        QuoteStatus.EMITIDA ->
+            "Siguiente paso: comparte el PDF con tu cliente; cuando responda, registra su decisión (aprobar o rechazar)."
+        QuoteStatus.APROBADA ->
+            "Siguiente paso: crea el trabajo para comenzar la ejecución de lo aprobado."
+        QuoteStatus.RECHAZADA ->
+            "El cliente la rechazó; puedes revertirla a emitida si reconsidera su decisión."
+        QuoteStatus.VENCIDA ->
+            "La vigencia expiró; revalida para crear una cotización nueva a partir de esta."
+        else -> ""
+    }
+    if (text.isEmpty()) return
+    val (bg, fg) = statusColors(status)
+    Surface(shape = QuoteCardShape, color = bg, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+        )
     }
 }
 

@@ -170,6 +170,21 @@ class DashboardScreenTest {
     }
 
     @Test
+    fun estados_sinCuentaVinculadaYCobrosVacios() {
+        screen(boundEmail = null)
+        // Sin vincular: la tarjeta explica que el trabajo es solo local.
+        compose.onNodeWithText("Sin cuenta vinculada").assertExists()
+        compose.onNodeWithText("El trabajo local sigue disponible sin conexión")
+            .assertExists()
+        // Estado vacío de cobros: tarjeta con título e indicación (bajo el
+        // fold en pantallas pequeñas: performScrollTo la compone).
+        compose.onNodeWithText("Cuentas por cobrar").performScrollTo().assertExists()
+        compose.onNodeWithText("Sin cobros pendientes.").performScrollTo().assertExists()
+        compose.onNodeWithText("Las cuentas de cobro emitidas aparecerán aquí.")
+            .performScrollTo().assertExists()
+    }
+
+    @Test
     fun estados_vacioYCarga() {
         var loading by mutableStateOf(false)
         compose.setContent {

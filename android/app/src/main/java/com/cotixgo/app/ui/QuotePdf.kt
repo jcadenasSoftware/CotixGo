@@ -1,6 +1,7 @@
 package com.cotixgo.app.ui
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -23,8 +24,9 @@ import java.io.FileOutputStream
  * tabla limpia de conceptos, totales destacados y condiciones al final.
  *
  * Fuente: QuoteSnapshot congelado de la versión emitida (nunca entidades
- * vivas). PdfDocument + PrintManager del sistema, papel Carta (612×792pt),
- * sin persistir ni compartir archivos.
+ * vivas). PdfDocument + PrintManager del sistema, papel Carta (612×792pt).
+ * `shareQuotePdf` escribe el mismo render en caché efímera (pdf_share/) y lo
+ * expone por FileProvider solo para la hoja de compartir.
  *
  * La paginación mide el texto real (Paint.measureText / breakText) y
  * reparte por capacidad verdadera de cada página: ninguna línea se pierde
@@ -56,6 +58,43 @@ fun printQuotePdf(context: Context, s: QuoteSnapshot) {
             .setMediaSize(PrintAttributes.MediaSize.NA_LETTER)
             .build(),
     )
+}
+
+/**
+ * Renderiza el mismo documento que la vista previa a un archivo en caché y
+ * abre la hoja de compartir (FileProvider, permiso de lectura temporal).
+ * Devuelve false si no se pudo generar/compartir (la vista previa sigue
+ * disponible por el flujo de impresión).
+ */
+fun shareQuotePdf(context: Context, s: QuoteSnapshot): Boolean {
+    return try {
+        val dir = java.io.File(context.cacheDir, "pdf_share").apply { mkdirs() }
+        // Un solo archivo compartido a la vez: purgar los anteriores evita
+        // acumular PDFs obsoletos en caché.
+        dir.listFiles()?.forEach { it.delete() }
+        val out = java.io.File(dir, "cotixgo-${s.provisionalNumber}-v${s.version}.pdf")
+        val doc = PdfDocument()
+        QuotePdfAdapter(s, context.applicationContext).renderTo(doc)
+        try {
+            java.io.FileOutputStream(out).use { doc.writeTo(it) }
+        } finally {
+            doc.close()
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", out,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Cotización ${s.provisionalNumber}")
+            putExtra(Intent.EXTRA_TEXT, "Cotización ${s.provisionalNumber}")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(send, "Compartir cotización"))
+        true
+    } catch (e: Exception) {
+        false
+    }
 }
 
 private class Paints {
@@ -176,7 +215,7 @@ private fun plan(s: QuoteSnapshot, p: Paints, hasLogo: Boolean): Plan {
     return Plan(pages, descLines, titleLines, footerH)
 }
 
-private class QuotePdfAdapter(
+internal class QuotePdfAdapter(
     private val s: QuoteSnapshot,
     private val appCtx: Context,
 ) : PrintDocumentAdapter() {
@@ -210,13 +249,7 @@ private class QuotePdfAdapter(
             callback.onWriteCancelled(); return
         }
         val doc = PdfDocument()
-        plan.pages.forEachIndexed { pageIndex, chunks ->
-            val page = doc.startPage(
-                PdfDocument.PageInfo.Builder(QP_W, QP_H, pageIndex + 1).create()
-            )
-            drawPage(page.canvas, pageIndex, chunks, pageIndex == plan.pages.lastIndex)
-            doc.finishPage(page)
-        }
+        renderTo(doc)
         try {
             doc.writeTo(FileOutputStream(destination.fileDescriptor))
             callback.onWriteFinished(pages)
@@ -224,6 +257,18 @@ private class QuotePdfAdapter(
             callback.onWriteFailed(e.message)
         } finally {
             doc.close()
+        }
+    }
+
+    /** Dibuja todas las páginas planificadas en `doc` (impresión y
+     *  compartir usan el mismo render). */
+    internal fun renderTo(doc: PdfDocument) {
+        plan.pages.forEachIndexed { pageIndex, chunks ->
+            val page = doc.startPage(
+                PdfDocument.PageInfo.Builder(QP_W, QP_H, pageIndex + 1).create()
+            )
+            drawPage(page.canvas, pageIndex, chunks, pageIndex == plan.pages.lastIndex)
+            doc.finishPage(page)
         }
     }
 

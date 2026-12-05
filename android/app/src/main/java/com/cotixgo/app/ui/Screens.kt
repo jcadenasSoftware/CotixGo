@@ -321,12 +321,12 @@ private fun RowScope.DashboardAction(
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.weight(1f).height(58.dp),
+        modifier = Modifier.weight(1f).heightIn(min = 58.dp),
         shape = DashboardCardShape,
         color = container,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -336,6 +336,8 @@ private fun RowScope.DashboardAction(
                 color = content,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -452,12 +454,20 @@ fun DashboardScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             "Hola, $userName",
                             style = MaterialTheme.typography.headlineSmall,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            LocalDate.ofEpochDay(todayEpochDay).format(
+                                DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", Locale("es")),
+                            ).replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CotixGoBlueSoft,
                         )
                         Text(
                             "Esto es lo que requiere tu atención hoy.",
@@ -646,14 +656,34 @@ fun DashboardScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = DashboardCardShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    color = MaterialTheme.colorScheme.surface,
                 ) {
-                    Text(
-                        "Sin cobros pendientes.",
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        DashboardIconTile(CotixGoAmberSoft, MaterialTheme.colorScheme.tertiary) {
+                            Text(
+                                "$",
+                                color = MaterialTheme.colorScheme.tertiary,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Column {
+                            Text(
+                                "Sin cobros pendientes.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Las cuentas de cobro emitidas aparecerán aquí.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
                 }
             }
             items.openConsolidateds.forEach { c ->
