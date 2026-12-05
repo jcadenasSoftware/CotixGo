@@ -14,6 +14,17 @@ ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 error_reporting(E_ALL);
 
+// Config privada fuera del docroot y de Git: un archivo cotixgo-config.php
+// un nivel por encima de src/ (backend/cotixgo-config.php en local;
+// <raiz-del-sitio>/cotixgo-config.php en el hosting, donde public_html es el
+// docroot). El archivo define las variables COTIXGO_* vía putenv() — ver
+// backend/cotixgo-config.example.php. El hosting compartido no permite
+// definir variables de entorno por sitio, por eso el mecanismo es un archivo.
+$privateConfig = dirname(__DIR__) . '/cotixgo-config.php';
+if (is_file($privateConfig)) {
+    require $privateConfig;
+}
+
 function db(): PDO
 {
     static $pdo = null;
