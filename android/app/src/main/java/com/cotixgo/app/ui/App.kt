@@ -1390,6 +1390,7 @@ private fun CotixGoNavHost(
                     onRegister = { n, e, p -> vm.register(n, e, p) },
                     onLogin = { e, p -> vm.login(e, p) },
                     onRecover = { vm.recover(it) },
+                    onResetPassword = { e, c, p -> vm.resetPassword(e, c, p) },
                     onSyncNow = { vm.syncNow() },
                     onSwitchAccount = { cp, ne, np, c -> vm.switchAccount(cp, ne, np, c) },
                     onSetBaseUrl = { vm.setBaseUrl(it) },

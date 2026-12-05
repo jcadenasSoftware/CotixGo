@@ -24,7 +24,28 @@ php -c backend/dev.ini -S 0.0.0.0:8080 -t backend/public
 php -c backend/dev.ini backend/tests/e2e.php
 ```
 
-Respuesta de `GET /health`: `{"status":"ok","service":"cotixgo-api"}`. La recuperación de acceso usa `mail_outbox` local — **no envía correo real y el flujo está incompleto**: el token registrado en el outbox no es consumido por ningún endpoint de restablecimiento (proveedor y endpoint pendientes). Solo datos sintéticos.
+Respuesta de `GET /health`: `{"status":"ok","service":"cotixgo-api"}`. Solo datos sintéticos.
+
+### Recuperación de contraseña por correo
+
+`POST /auth/recover` emite un código de 6 dígitos de un solo uso (CSPRNG; en
+`recovery_codes` solo queda su SHA-256) y `POST /auth/reset` lo consume para
+fijar la contraseña nueva — invalidando todos los tokens de la cuenta. La
+respuesta de `/auth/recover` es siempre 200 uniforme (exista o no el correo).
+Límites antiabuso: caducidad 15 min, máx. 5 intentos por código (luego el
+código queda bloqueado), enfriamiento 60 s entre emisiones, máx. 3 códigos/h
+por cuenta y 20/h por IP — todo en silencio y configurable por entorno
+(`COTIXGO_RECOVERY_TTL_SECONDS`, `_MAX_ATTEMPTS`, `_COOLDOWN_SECONDS`,
+`_MAX_PER_HOUR`, `_IP_MAX_PER_HOUR`).
+
+El envío lo hace `src/mail.php` según `COTIXGO_MAIL_DRIVER`:
+
+- `outbox` (por defecto): escribe en `mail_outbox` — correo simulado, sin
+  salida real. Es el modo de desarrollo y pruebas.
+- `smtp`: PHPMailer con credenciales del `cotixgo-config.php` del hosting
+  (`COTIXGO_SMTP_HOST/PORT/SECURE/USER/PASS`, remitente
+  `COTIXGO_MAIL_FROM/_FROMNAME`, autoload por `COTIXGO_PHPMAILER_AUTOLOAD`).
+- `mail`: `mail()` vía el MTA local del hosting.
 
 ## Despliegue (Hostinger)
 
@@ -56,9 +77,10 @@ existe; el archivo hace `putenv()` de `COTIXGO_DB_DSN`, `COTIXGO_DB_USER` y
 **Migraciones:** `php tools/migrate.php` con las variables `COTIXGO_DB_*` del
 entorno o cargando el config privado (el CLI sí recibe `putenv` del archivo).
 
-**Correo de recuperación:** pendiente — `mail_outbox` es solo un outbox local; el
-endpoint de restablecimiento y el proveedor SMTP siguen sin implementar
-(docs/03 registro 1.24 y nota de §4).
+**Correo de recuperación:** implementado (código de un solo uso + `/auth/reset`).
+El envío real requiere un buzón SMTP configurado en `cotixgo-config.php` del
+servidor (`COTIXGO_MAIL_DRIVER=smtp` + `COTIXGO_SMTP_*`) — mientras no exista,
+el driver `outbox` simula el correo sin salida real.
 
 Una vez desplegado, la app Android toma la URL de producción en build:
 `./gradlew assembleRelease -PCOTIXGO_API_BASE_URL=https://<host>/` (o env

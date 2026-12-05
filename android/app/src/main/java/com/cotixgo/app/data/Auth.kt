@@ -55,12 +55,28 @@ class AuthRepository(
         }
     }
 
-    /** Recuperación local de prueba: el servidor registra en mail_outbox; no se envía correo. */
+    /** Solicita el código de recuperación: la respuesta es siempre genérica
+     *  (nunca revela si el correo está registrado). */
     suspend fun recover(email: String): String = try {
         api.recover(email.trim())
-        "Si el correo existe, recibirás instrucciones de recuperación (simulado en desarrollo local)."
+        "Si el correo está registrado, recibirás un código de un solo uso. Revisa tu bandeja e ingrésalo con tu nueva contraseña."
     } catch (e: ApiException) {
         e.message ?: "No se pudo procesar la recuperación."
+    } catch (e: Exception) {
+        connError()
+    }
+
+    /** Restablece la contraseña con el código recibido por correo.
+     *  null = éxito; texto = error legible sin revelar existencia de cuenta. */
+    suspend fun resetPassword(email: String, code: String, password: String): String? = try {
+        api.resetPassword(email.trim(), code.trim(), password)
+        null
+    } catch (e: ApiException) {
+        when (e.errorCode) {
+            "RESET_TOO_MANY_ATTEMPTS" -> "Demasiados intentos; solicita un código nuevo."
+            "RESET_EXPIRED" -> "El código expiró; solicita uno nuevo."
+            else -> e.message ?: "El código es inválido o ya no está vigente."
+        }
     } catch (e: Exception) {
         connError()
     }

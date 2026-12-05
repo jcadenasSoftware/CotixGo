@@ -493,6 +493,13 @@ class AppViewModel(
         viewModelScope.launch { lastSyncMessage.value = auth.recover(email) }
     }
 
+    fun resetPassword(email: String, code: String, pass: String) {
+        viewModelScope.launch {
+            lastSyncMessage.value = auth.resetPassword(email, code, pass)
+                ?: "Contraseña restablecida. Inicia sesión con tu nueva contraseña."
+        }
+    }
+
     fun switchAccount(currentPass: String, newEmail: String, newPass: String, confirmed: Boolean) {
         viewModelScope.launch {
             val err = auth.switchAccount(currentPass, newEmail, newPass, confirmed)

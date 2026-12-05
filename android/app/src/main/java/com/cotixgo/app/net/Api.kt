@@ -100,6 +100,14 @@ class ApiClient(
             request("POST", "/auth/recover", buildJsonObject { put("email", email) }, auth = false)
         }
 
+    /** Restablecimiento por código de un solo uso recibido por correo. */
+    suspend fun resetPassword(email: String, code: String, password: String): JsonObject =
+        withContext(Dispatchers.IO) {
+            request("POST", "/auth/reset", buildJsonObject {
+                put("email", email); put("code", code); put("password", password)
+            }, auth = false)
+        }
+
     override suspend fun push(deviceId: String, operations: List<JsonObject>): JsonObject =
         withContext(Dispatchers.IO) {
             request("POST", "/sync/push", buildJsonObject {

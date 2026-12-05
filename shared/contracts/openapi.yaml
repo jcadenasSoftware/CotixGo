@@ -84,14 +84,16 @@ paths:
 
   /auth/recover:
     post:
-      summary: Recuperación de acceso (aprobada por correo)
+      summary: Solicitar código de recuperación de contraseña
       description: >-
-        Mecanismo local de prueba en F3: registra el mensaje de recuperación
-        en la tabla `mail_outbox` del servidor. **No envía correo real** — el
-        proveedor queda pendiente. **El flujo está incompleto por diseño en
-        F3**: el token generado no es consumido por ningún endpoint de
-        restablecimiento; definir esa ruta queda pendiente junto al proveedor
-        real. Devuelve siempre 200 para no revelar si el correo existe.
+        Si el correo está registrado, genera un código de 6 dígitos de un
+        solo uso (CSPRNG; el servidor guarda solo su SHA-256) y lo envía por
+        el driver de correo configurado (`COTIXGO_MAIL_DRIVER`: `outbox`
+        simulado por defecto, `mail` o `smtp`). Caducidad 15 min, máx. 5
+        intentos por código, enfriamiento de 60 s entre emisiones, máx. 3
+        códigos/hora por cuenta y 20/hora por IP — los límites se aplican en
+        silencio. **Siempre devuelve 200** con el mismo cuerpo, tanto si la
+        cuenta existe como si no: nunca revela el registro ni la emisión.
       requestBody:
         required: true
         content:
@@ -103,13 +105,49 @@ paths:
                 email: { type: string, format: email }
       responses:
         '200':
-          description: Solicitud registrada.
+          description: Respuesta uniforme (exista o no la cuenta).
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   status: { type: string, example: ok }
+        '400': { $ref: '#/components/responses/ValidationError' }
+
+  /auth/reset:
+    post:
+      summary: Restablecer contraseña con el código recibido
+      description: >-
+        Consume el código de un solo uso emitido por `POST /auth/recover` y
+        fija la contraseña nueva (mismo algoritmo de hash del sistema
+        existente). Errores uniformes que no enumeran cuentas: `RESET_INVALID`
+        para código incorrecto, inexistente o ya usado; `RESET_EXPIRED` cuando
+        el código correcto caducó; `RESET_TOO_MANY_ATTEMPTS` tras 5 fallos
+        (el código queda bloqueado y hay que pedir uno nuevo). En el éxito se
+        marca el código como usado y **se invalidan todos los tokens** de la
+        cuenta — la contraseña anterior deja de funcionar y cada dispositivo
+        debe iniciar sesión de nuevo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code, password]
+              properties:
+                email: { type: string, format: email }
+                code: { type: string, example: '123456' }
+                password: { type: string, minLength: 6 }
+      responses:
+        '200':
+          description: Contraseña restablecida; sesiones previas invalidadas.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+        '400': { $ref: '#/components/responses/ValidationError' }
 
   /sync/push:
     post:

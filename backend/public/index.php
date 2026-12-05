@@ -41,6 +41,9 @@ try {
     if ($method === 'POST' && $path === '/auth/recover') {
         handleRecover();
     }
+    if ($method === 'POST' && $path === '/auth/reset') {
+        handleResetPassword();
+    }
     if ($method === 'POST' && $path === '/sync/push') {
         handlePush();
     }

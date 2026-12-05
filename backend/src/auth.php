@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 /**
  * Autenticación F3: registro e inicio de sesión con email + contraseña y
- * recuperación por correo mediante mecanismo LOCAL de prueba (mail_outbox —
- * no envía correo real; proveedor pendiente). Solo datos sintéticos.
+ * recuperación de contraseña por correo (código temporal de un solo uso;
+ * solo su hash se persiste — el envío lo hace src/mail.php según el driver
+ * configurado). Solo datos sintéticos.
  */
 
 require_once __DIR__ . '/bootstrap.php';
+require_once __DIR__ . '/mail.php';
 
 function issueToken(PDO $pdo, string $userId): array
 {
@@ -75,6 +77,23 @@ function handleLogin(): void
     respond(200, issueToken($pdo, $row['id']));
 }
 
+// Recuperación por correo — límites antiabuso (valores elegidos y su razón):
+//   - código de 6 dígitos (random_int, CSPRNG), TTL 15 min: ventana corta
+//     que un usuario real puede completar en el teléfono.
+//   - máx. 5 intentos por código: 10^6 combinaciones / 5 intentos ≈ 0.0005%
+//     de acierto por fuerza bruta antes del bloqueo del código.
+//   - enfriamiento 60 s entre emisiones a la misma cuenta y máx. 3 códigos
+//     por hora por cuenta: frena spam al buzón del titular.
+//   - máx. 20 códigos por hora por IP: frena abuso distribuido por cuenta.
+// Todo es configurable por entorno (COTIXGO_RECOVERY_*) para las pruebas;
+// los límites se aplican en silencio (la respuesta siempre es la misma) para
+// no revelar si una dirección está registrada.
+function recoveryCfg(string $key, int $default): int
+{
+    $v = (int) (getenv('COTIXGO_RECOVERY_' . $key) ?: 0);
+    return $v > 0 ? $v : $default;
+}
+
 function handleRecover(): void
 {
     $in = jsonBody();
@@ -86,17 +105,98 @@ function handleRecover(): void
     $pdo = db();
     $stmt = $pdo->prepare('SELECT id FROM users WHERE email = ?');
     $stmt->execute([$email]);
-    if ($stmt->fetch() !== false) {
-        // Mecanismo LOCAL de prueba: el "correo" se registra, no se envía.
-        $token = bin2hex(random_bytes(16));
-        $pdo->prepare('INSERT INTO mail_outbox (email, subject, body, created_at) VALUES (?, ?, ?, ?)')
-            ->execute([
-                $email,
-                'CotixGo — Recuperación de acceso',
-                "Token de recuperación (entorno local de prueba): $token",
-                nowUtc(),
+    $row = $stmt->fetch();
+    if ($row !== false) {
+        $userId = $row['id'];
+        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        $cooldown = recoveryCfg('COOLDOWN_SECONDS', 60);
+        $maxHour = recoveryCfg('MAX_PER_HOUR', 3);
+        $maxIpHour = recoveryCfg('IP_MAX_PER_HOUR', 20);
+
+        $q = $pdo->prepare('SELECT COUNT(*) AS n, MAX(created_at) AS last_at
+            FROM recovery_codes WHERE user_id = ? AND created_at > ?');
+        $q->execute([$userId, gmdate('Y-m-d H:i:s', time() - 3600)]);
+        $agg = $q->fetch();
+
+        $qIp = $pdo->prepare('SELECT COUNT(*) FROM recovery_codes
+            WHERE request_ip = ? AND created_at > ?');
+        $qIp->execute([$ip, gmdate('Y-m-d H:i:s', time() - 3600)]);
+        $ipCount = (int) $qIp->fetchColumn();
+
+        $cooling = $agg['last_at'] !== null
+            && strtotime($agg['last_at'] . ' UTC') > time() - $cooldown;
+        $allowed = !$cooling
+            && (int) $agg['n'] < $maxHour
+            && $ipCount < $maxIpHour;
+
+        if ($allowed) {
+            $ttl = recoveryCfg('TTL_SECONDS', 900);
+            // Código CSPRNG de un solo uso; se guarda solo su SHA-256.
+            $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $pdo->prepare(
+                'INSERT INTO recovery_codes (user_id, code_hash, request_ip, expires_at, created_at)
+                 VALUES (?, ?, ?, ?, ?)'
+            )->execute([
+                $userId, hash('sha256', $code), $ip,
+                gmdate('Y-m-d H:i:s', time() + $ttl), nowUtc(),
             ]);
+            sendRecoveryMail($email, $code, intdiv($ttl, 60));
+        }
     }
-    // Respuesta uniforme para no revelar si el correo existe.
+    // Respuesta uniforme: nunca revela si el correo existe ni si se emitió.
+    respond(200, ['status' => 'ok']);
+}
+
+function handleResetPassword(): void
+{
+    $in = jsonBody();
+    $email = trim((string) ($in['email'] ?? ''));
+    $code = trim((string) ($in['code'] ?? ''));
+    $password = (string) ($in['password'] ?? '');
+
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL) || $code === '' || strlen($password) < 6) {
+        fail(400, 'VALIDATION_ERROR', 'Email válido, código y contraseña de al menos 6 caracteres son obligatorios.');
+    }
+
+    $pdo = db();
+    $stmt = $pdo->prepare('SELECT id FROM users WHERE email = ?');
+    $stmt->execute([$email]);
+    $user = $stmt->fetch();
+    $generic = fn() => fail(400, 'RESET_INVALID', 'El código es inválido o ya no está vigente.');
+    if ($user === false) {
+        $generic();
+    }
+
+    $q = $pdo->prepare('SELECT * FROM recovery_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1');
+    $q->execute([$user['id']]);
+    $rc = $q->fetch();
+    if ($rc === false || $rc['used_at'] !== null) {
+        $generic();
+    }
+
+    $maxAttempts = recoveryCfg('MAX_ATTEMPTS', 5);
+    if ((int) $rc['attempts'] >= $maxAttempts) {
+        fail(400, 'RESET_TOO_MANY_ATTEMPTS', 'Demasiados intentos; solicita un código nuevo.');
+    }
+    if (!hash_equals($rc['code_hash'], hash('sha256', $code))) {
+        $pdo->prepare('UPDATE recovery_codes SET attempts = attempts + 1 WHERE id = ?')
+            ->execute([$rc['id']]);
+        $generic();
+    }
+    if (strtotime($rc['expires_at'] . ' UTC') <= time()) {
+        fail(400, 'RESET_EXPIRED', 'El código expiró; solicita uno nuevo.');
+    }
+
+    // Éxito: un solo uso, nueva contraseña con el mismo algoritmo existente
+    // y cierre de todas las sesiones (el restablecimiento invalida tokens).
+    $pdo->beginTransaction();
+    $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
+        ->execute([nowUtc(), $rc['id']]);
+    $pdo->prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+        ->execute([password_hash($password, PASSWORD_DEFAULT), nowUtc(), $user['id']]);
+    $pdo->prepare('DELETE FROM auth_tokens WHERE user_id = ?')->execute([$user['id']]);
+    $pdo->commit();
+    audit($pdo, $user['id'], null, null, 'user', $user['id'], 'PASSWORD_RESET', null);
+
     respond(200, ['status' => 'ok']);
 }

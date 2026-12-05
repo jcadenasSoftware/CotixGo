@@ -2577,5 +2577,117 @@ check('binarios_sin_residuales', $residual === []
     && !is_file("$logoDir/$logoRef") && !is_file("$logoDir/$logoMismatch"),
     json_encode($residual));
 
+// ============================ Recuperación de contraseña ============================
+// Flujo real: /auth/recover emite código de un solo uso (solo hash en
+// recovery_codes) y lo "envía" por el driver configurado (outbox simulado
+// aquí); /auth/reset lo consume. La lectura del outbox es solo del harness —
+// la API nunca lo expone. Segunda URL opcional ($argv[2]): un servidor con
+// COTIXGO_RECOVERY_TTL_SECONDS pequeño para el caso de expiración.
+{
+    $run = substr(bin2hex(random_bytes(4)), 0, 8);
+    $recEmail = "recovery+$run@example.test";
+    $outboxCount = fn(string $em): int =>
+        (int) $pdo->query('SELECT COUNT(*) FROM mail_outbox WHERE email = ' . $pdo->quote($em))->fetchColumn();
+    $lastCode = function (string $em) use ($pdo): ?string {
+        $q = $pdo->query('SELECT body FROM mail_outbox WHERE email = ' . $pdo->quote($em) . ' ORDER BY id DESC LIMIT 1');
+        $body = $q->fetchColumn();
+        return ($body !== false && preg_match('/es: (\d{6})/', (string) $body, $m)) ? $m[1] : null;
+    };
+
+    [$c, $reg3] = http($base, 'POST', '/auth/register',
+        ['email' => $recEmail, 'password' => 'vieja-pass-1', 'name' => 'Recovery Bot']);
+    check('recovery_register', $c === 200);
+    $recUserId = $reg3['user_id'] ?? '';
+    $recToken = $reg3['token'] ?? '';
+
+    // Respuesta genérica: correo inexistente produce el mismo 200 y no escribe.
+    $before = $outboxCount('nadie-' . $run . '@example.test');
+    [$c, $r] = http($base, 'POST', '/auth/recover', ['email' => 'nadie-' . $run . '@example.test']);
+    check('recover_generico_desconocido', $c === 200 && ($r['status'] ?? '') === 'ok'
+        && $outboxCount('nadie-' . $run . '@example.test') === $before, json_encode($r));
+
+    // Email malformado → 400 de validación (no revela existencia: no puede existir).
+    [$c] = http($base, 'POST', '/auth/recover', ['email' => 'no-es-email']);
+    check('recover_email_invalido_400', $c === 400);
+
+    // Cuenta real → 200 uniforme + código en outbox (driver simulado).
+    [$c, $r] = http($base, 'POST', '/auth/recover', ['email' => $recEmail]);
+    $code1 = $lastCode($recEmail);
+    check('recover_emite_codigo', $c === 200 && ($r['status'] ?? '') === 'ok' && $code1 !== null,
+        json_encode($r));
+
+    // Enfriamiento: segunda solicitud inmediata no emite ni escribe (silencio).
+    [$c, $r] = http($base, 'POST', '/auth/recover', ['email' => $recEmail]);
+    check('recover_cooldown_silencioso', $c === 200 && $outboxCount($recEmail) === 1, json_encode($r));
+
+    // Código incorrecto → RESET_INVALID y attempts++ en recovery_codes.
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $recEmail, 'code' => '000000', 'password' => 'nueva-pass-9']);
+    $att = (int) $pdo->query('SELECT attempts FROM recovery_codes WHERE user_id = ' . $pdo->quote($recUserId)
+        . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
+    check('reset_codigo_incorrecto', $c === 400 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID')
+        && $att === 1, json_encode($r) . " att=$att");
+
+    // Código correcto → 200: contraseña nueva funciona, la vieja ya no, y el
+    // token previo queda invalidado (todas las sesiones se cierran).
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $recEmail, 'code' => $code1, 'password' => 'nueva-pass-9']);
+    check('reset_exitoso', $c === 200 && ($r['status'] ?? '') === 'ok', json_encode($r));
+
+    [$c] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => 'vieja-pass-1']);
+    check('reset_vieja_password_401', $c === 401);
+    [$c, $r] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => 'nueva-pass-9']);
+    check('reset_login_nueva_password', $c === 200 && ($r['user_id'] ?? '') === $recUserId, json_encode($r));
+    [$c] = http($base, 'GET', '/sync/pull?cursor=0', null, $recToken);
+    check('reset_invalida_tokens_401', $c === 401);
+
+    // Reutilización: el mismo código ya consumido → RESET_INVALID.
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $recEmail, 'code' => $code1, 'password' => 'otra-pass-7']);
+    check('reset_codigo_reusado', $c === 400 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'),
+        json_encode($r));
+
+    // Bloqueo por intentos: 5 códigos malos sobre el código vigente de otra
+    // cuenta → la sexta vez (aun correcta) da RESET_TOO_MANY_ATTEMPTS.
+    [$c, $reg4] = http($base, 'POST', '/auth/register',
+        ['email' => "lockout+$run@example.test", 'password' => 'pass-uno-1', 'name' => 'Lock Bot']);
+    check('lockout_register', $c === 200);
+    $lockUserId = $reg4['user_id'] ?? '';
+    [$c] = http($base, 'POST', '/auth/recover', ['email' => "lockout+$run@example.test"]);
+    $code2 = $lastCode("lockout+$run@example.test");
+    check('lockout_codigo_emitido', $code2 !== null);
+    for ($i = 1; $i <= 5; $i++) {
+        [$c, $r] = http($base, 'POST', '/auth/reset',
+            ['email' => "lockout+$run@example.test", 'code' => '9' . str_pad((string) $i, 5, '0', STR_PAD_LEFT),
+             'password' => 'x-ignored']);
+        if ($i <= 5) {
+            check("lockout_intento_{$i}_INVALID", $c === 400
+                && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'), "i=$i " . json_encode($r));
+        }
+    }
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => "lockout+$run@example.test", 'code' => $code2, 'password' => 'x-ignored']);
+    check('reset_bloqueado_TOO_MANY', $c === 400
+        && str_contains($r['error']['code'] ?? '', 'RESET_TOO_MANY_ATTEMPTS'), json_encode($r));
+
+    // Expiración: solo si se pasa la URL de un servidor con TTL corto.
+    $baseShort = $argv[2] ?? '';
+    if ($baseShort !== '') {
+        [$c, $reg5] = http($baseShort, 'POST', '/auth/register',
+            ['email' => "expired+$run@example.test", 'password' => 'pass-x-1', 'name' => 'Exp Bot']);
+        check('expired_register', $c === 200);
+        [$c] = http($baseShort, 'POST', '/auth/recover', ['email' => "expired+$run@example.test"]);
+        $code3 = $lastCode("expired+$run@example.test");
+        check('expired_codigo_emitido', $code3 !== null);
+        sleep(4); // TTL=2s en el servidor secundario → expira durante la espera.
+        [$c, $r] = http($baseShort, 'POST', '/auth/reset',
+            ['email' => "expired+$run@example.test", 'code' => $code3, 'password' => 'nueva-x-1']);
+        check('reset_codigo_expirado', $c === 400
+            && str_contains($r['error']['code'] ?? '', 'RESET_EXPIRED'), json_encode($r));
+    } else {
+        echo "SKIP reset_codigo_expirado (sin URL de TTL corto en argv[2])\n";
+    }
+}
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail > 0 ? 1 : 0);
