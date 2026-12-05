@@ -130,10 +130,11 @@ private fun JobTopBar(title: String, onBack: (() -> Unit)? = null) {
 @Composable
 private fun JobStatusChip(status: JobStatus) {
     val (bg, fg) = when (status) {
-        JobStatus.PROGRAMADO -> Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
-        JobStatus.EN_PROCESO -> Color(0xFFFEF3C7) to Color(0xFFB45309)
-        JobStatus.ENTREGADO -> Color(0xFFD1FAE5) to Color(0xFF065F46)
-        JobStatus.CANCELADO -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
+        JobStatus.PROGRAMADO -> CotixGoBlueSoft to CotixGoBlue
+        JobStatus.EN_PROCESO -> CotixGoAmberSoft to MaterialTheme.colorScheme.tertiary
+        JobStatus.ENTREGADO -> CotixGoGreenSoft to CotixGoGreen
+        JobStatus.CANCELADO ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(shape = RoundedCornerShape(50), color = bg) {
@@ -466,6 +467,26 @@ fun JobFormScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item { JobSectionTitle("Datos") }
+            if (initial == null && preselectedQuoteId != null) {
+                val src = linkableQuotes.firstOrNull { it.id == preselectedQuoteId }
+                item {
+                    Surface(
+                        shape = JobCardShape,
+                        color = CotixGoBlueSoft,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Viene de la cotización ${src?.officialNumber ?: src?.provisionalNumber ?: "de origen"}: " +
+                                "cliente, perfil y cotización ya están precargados. Falta completar: " +
+                                "fecha de inicio, fecha estimada, dirección de ejecución y observaciones.",
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CotixGoNavy,
+                        )
+                    }
+                }
+            }
             if (initial == null && preselectedQuoteId != null && preselectedClientId == null && clientId.isBlank()) {
                 item {
                     JobEmpty(

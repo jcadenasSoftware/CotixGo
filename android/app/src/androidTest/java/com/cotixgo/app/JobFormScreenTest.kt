@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.printToLog
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.cotixgo.app.data.ClientEntity
@@ -52,9 +55,21 @@ class JobFormScreenTest {
         clientNameSnapshot = client.name, createdAt = 1, updatedAt = 1,
     )
 
+    private val approvedQuote = QuoteEntity(
+        id = "q-apr", userId = "u1", clientId = client.id, profileId = profile.id,
+        provisionalNumber = "COT-PEND-CD34", title = "Cotización origen",
+        status = "APROBADA", issueDateEpochDay = 1, validityDays = 30,
+        expiryDateEpochDay = 30, currency = "COP",
+        currentVersion = 1, emittedVersion = 1,
+        gross = "100.00", totalRetained = "0.00", net = "100.00",
+        clientNameSnapshot = client.name, createdAt = 1, updatedAt = 1,
+    )
+
     private fun form(
         initial: JobEntity?,
         preselectedClientId: String? = null,
+        preselectedQuoteId: String? = null,
+        linkableQuotes: List<QuoteEntity> = emptyList(),
         onSave: (com.cotixgo.app.data.JobInput, (String?) -> Unit) -> Unit = { _, d -> d(null) },
         onSaved: (String) -> Unit = {},
     ) {
@@ -63,13 +78,26 @@ class JobFormScreenTest {
                 initial = initial,
                 clients = listOf(client),
                 profile = profile,
-                linkableQuotes = emptyList(),
+                linkableQuotes = linkableQuotes,
                 preselectedClientId = preselectedClientId,
+                preselectedQuoteId = preselectedQuoteId,
                 onSave = onSave,
                 onSaved = onSaved,
                 onBack = {},
             )
         }
+    }
+
+    @Test
+    fun newFromApprovedQuote_showsOriginBannerAndPrecarga() {
+        form(
+            initial = null,
+            preselectedClientId = client.id,
+            preselectedQuoteId = approvedQuote.id,
+            linkableQuotes = listOf(approvedQuote),
+        )
+        compose.onNodeWithText("Viene de la cotización", substring = true).assertExists()
+        compose.onNodeWithText("Cliente Demo").assertExists()
     }
 
     @Test
@@ -214,6 +242,9 @@ class JobFormScreenTest {
         // El neto se muestra con el formato monetario localizado de CotixGo.
         compose.onNodeWithText("Neto $ 810.000,00 COP").assertExists()
         saveShot("job-form-preloaded.png")
+        // La tarjeta de origen empuja el botón bajo el fold: scroll al nodo.
+        compose.onNode(hasScrollToIndexAction())
+            .performScrollToNode(hasText("Guardar trabajo"))
         compose.onNodeWithText("Guardar trabajo").performClick()
         assertEquals(client.id, input?.clientId)
         assertEquals(listOf(srcQuote.id), input?.quoteIds)
