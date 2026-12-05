@@ -66,8 +66,10 @@ $pdo = db();
 // --- semilla: cuenta sintética + código vigente emitido por /auth/recover
 $run = substr(bin2hex(random_bytes(4)), 0, 6);
 $email = "reset-race+$run@example.test";
+// Contraseñas sintéticas generadas por corrida — ninguna clave literal.
+$pw = fn(string $tag): string => "pw-$run-$tag";
 [$c, $reg] = http($base, 'POST', '/auth/register',
-    ['email' => $email, 'password' => 'vieja-pass-1', 'name' => 'Race Bot']);
+    ['email' => $email, 'password' => $pw('vieja'), 'name' => 'Race Bot']);
 check('race_register', $c === 200 && isset($reg['user_id']));
 $userId = $reg['user_id'] ?? '';
 
@@ -123,7 +125,7 @@ $pdo->prepare('SELECT * FROM recovery_codes WHERE user_id = ? ORDER BY id DESC L
 
 $tmp = tempnam(sys_get_temp_dir(), 'reset_race_');
 file_put_contents($tmp, json_encode(
-    ['email' => $email, 'code' => $code, 'password' => 'worker-pass-9']));
+    ['email' => $email, 'code' => $code, 'password' => $pw('worker')]));
 $proc = proc_open(
     [PHP_BINARY, __DIR__ . '/reset_worker.php', $base, $tmp],
     [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
@@ -141,7 +143,7 @@ $win = $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND use
 $win->execute([nowUtc(), $codeId]);
 check('race_ganadora_1_fila', $win->rowCount() === 1);
 $pdo->prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-    ->execute([password_hash('winner-pass-7', PASSWORD_DEFAULT), nowUtc(), $userId]);
+    ->execute([password_hash($pw('winner'), PASSWORD_DEFAULT), nowUtc(), $userId]);
 $pdo->prepare('DELETE FROM auth_tokens WHERE user_id = ?')->execute([$userId]);
 $pdo->commit();
 
@@ -160,9 +162,9 @@ check('race_perdedora_RESET_INVALID', (int) $wCode === 400
     && ($wJson['error']['code'] ?? '') === 'RESET_INVALID',
     "http=$wCode body=$wBody err=" . (string) $err);
 
-[$c] = http($base, 'POST', '/auth/login', ['email' => $email, 'password' => 'worker-pass-9']);
+[$c] = http($base, 'POST', '/auth/login', ['email' => $email, 'password' => $pw('worker')]);
 check('race_password_perdedora_401', $c === 401);
-[$c] = http($base, 'POST', '/auth/login', ['email' => $email, 'password' => 'winner-pass-7']);
+[$c] = http($base, 'POST', '/auth/login', ['email' => $email, 'password' => $pw('winner')]);
 check('race_password_ganadora_200', $c === 200);
 
 echo "\n$pass passed, $fail failed\n";

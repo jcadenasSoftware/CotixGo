@@ -2592,6 +2592,8 @@ check('binarios_sin_residuales', $residual === []
 {
     require_once __DIR__ . '/../src/mail.php';
     $run = substr(bin2hex(random_bytes(4)), 0, 8);
+    // Contraseñas sintéticas generadas por corrida — ninguna clave literal.
+    $pw = fn(string $tag): string => "pw-$run-$tag";
     $recEmail = "recovery+$run@example.test";
     $pepper = getenv('E2E_RECOVERY_PEPPER') ?: 'e2e-pepper-pruebas-0001';
     // El correo sale por la cola, no por la solicitud: el harness drena con
@@ -2618,7 +2620,7 @@ check('binarios_sin_residuales', $residual === []
     };
 
     [$c, $reg3] = http($base, 'POST', '/auth/register',
-        ['email' => $recEmail, 'password' => 'vieja-pass-1', 'name' => 'Recovery Bot']);
+        ['email' => $recEmail, 'password' => $pw('vieja'), 'name' => 'Recovery Bot']);
     check('recovery_register', $c === 200);
     $recUserId = $reg3['user_id'] ?? '';
     $recToken = $reg3['token'] ?? '';
@@ -2685,7 +2687,7 @@ check('binarios_sin_residuales', $residual === []
 
     // Código incorrecto → RESET_INVALID y attempts++ en recovery_codes.
     [$c, $r] = http($base, 'POST', '/auth/reset',
-        ['email' => $recEmail, 'code' => '000000', 'password' => 'nueva-pass-9']);
+        ['email' => $recEmail, 'code' => '000000', 'password' => $pw('nueva')]);
     $att = (int) $pdo->query('SELECT attempts FROM recovery_codes WHERE user_id = ' . $pdo->quote($recUserId)
         . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
     check('reset_codigo_incorrecto', $c === 400 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID')
@@ -2694,19 +2696,19 @@ check('binarios_sin_residuales', $residual === []
     // Código correcto → 200: contraseña nueva funciona, la vieja ya no, y el
     // token previo queda invalidado (todas las sesiones se cierran).
     [$c, $r] = http($base, 'POST', '/auth/reset',
-        ['email' => $recEmail, 'code' => $code1, 'password' => 'nueva-pass-9']);
+        ['email' => $recEmail, 'code' => $code1, 'password' => $pw('nueva')]);
     check('reset_exitoso', $c === 200 && ($r['status'] ?? '') === 'ok', json_encode($r));
 
-    [$c] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => 'vieja-pass-1']);
+    [$c] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => $pw('vieja')]);
     check('reset_vieja_password_401', $c === 401);
-    [$c, $r] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => 'nueva-pass-9']);
+    [$c, $r] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => $pw('nueva')]);
     check('reset_login_nueva_password', $c === 200 && ($r['user_id'] ?? '') === $recUserId, json_encode($r));
     [$c] = http($base, 'GET', '/sync/pull?cursor=0', null, $recToken);
     check('reset_invalida_tokens_401', $c === 401);
 
     // Reutilización: el mismo código ya consumido → RESET_INVALID.
     [$c, $r] = http($base, 'POST', '/auth/reset',
-        ['email' => $recEmail, 'code' => $code1, 'password' => 'otra-pass-7']);
+        ['email' => $recEmail, 'code' => $code1, 'password' => $pw('otra')]);
     check('reset_codigo_reusado', $c === 400 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'),
         json_encode($r));
 
@@ -2723,7 +2725,7 @@ check('binarios_sin_residuales', $residual === []
     // Bloqueo por intentos: 5 códigos malos sobre el código vigente de otra
     // cuenta → la sexta vez (aun correcta) da RESET_TOO_MANY_ATTEMPTS.
     [$c, $reg4] = http($base, 'POST', '/auth/register',
-        ['email' => "lockout+$run@example.test", 'password' => 'pass-uno-1', 'name' => 'Lock Bot']);
+        ['email' => "lockout+$run@example.test", 'password' => $pw('uno'), 'name' => 'Lock Bot']);
     check('lockout_register', $c === 200);
     $lockUserId = $reg4['user_id'] ?? '';
     [$c] = http($base, 'POST', '/auth/recover', ['email' => "lockout+$run@example.test"]);
@@ -2733,14 +2735,14 @@ check('binarios_sin_residuales', $residual === []
     for ($i = 1; $i <= 5; $i++) {
         [$c, $r] = http($base, 'POST', '/auth/reset',
             ['email' => "lockout+$run@example.test", 'code' => '9' . str_pad((string) $i, 5, '0', STR_PAD_LEFT),
-             'password' => 'x-ignored']);
+             'password' => $pw('ignored')]);
         if ($i <= 5) {
             check("lockout_intento_{$i}_INVALID", $c === 400
                 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'), "i=$i " . json_encode($r));
         }
     }
     [$c, $r] = http($base, 'POST', '/auth/reset',
-        ['email' => "lockout+$run@example.test", 'code' => $code2, 'password' => 'x-ignored']);
+        ['email' => "lockout+$run@example.test", 'code' => $code2, 'password' => $pw('ignored')]);
     check('reset_bloqueado_TOO_MANY', $c === 400
         && str_contains($r['error']['code'] ?? '', 'RESET_TOO_MANY_ATTEMPTS'), json_encode($r));
 
@@ -2748,7 +2750,7 @@ check('binarios_sin_residuales', $residual === []
     $baseShort = getenv('E2E_BASE_TTL') ?: ($argv[2] ?? '');
     if ($baseShort !== '') {
         [$c, $reg5] = http($baseShort, 'POST', '/auth/register',
-            ['email' => "expired+$run@example.test", 'password' => 'pass-x-1', 'name' => 'Exp Bot']);
+            ['email' => "expired+$run@example.test", 'password' => $pw('x'), 'name' => 'Exp Bot']);
         check('expired_register', $c === 200);
         [$c] = http($baseShort, 'POST', '/auth/recover', ['email' => "expired+$run@example.test"]);
         $runMailWorker('outbox');
@@ -2756,7 +2758,7 @@ check('binarios_sin_residuales', $residual === []
         check('expired_codigo_emitido', $code3 !== null);
         sleep(6); // TTL=4s en el servidor secundario → expira durante la espera.
         [$c, $r] = http($baseShort, 'POST', '/auth/reset',
-            ['email' => "expired+$run@example.test", 'code' => $code3, 'password' => 'nueva-x-1']);
+            ['email' => "expired+$run@example.test", 'code' => $code3, 'password' => $pw('nuevax')]);
         check('reset_codigo_expirado', $c === 400
             && str_contains($r['error']['code'] ?? '', 'RESET_EXPIRED'), json_encode($r));
     } else {
@@ -2770,7 +2772,7 @@ check('binarios_sin_residuales', $residual === []
     if ($baseFail !== '') {
         $failEmail = "failmail+$run@example.test";
         [$c, $reg6] = http($baseFail, 'POST', '/auth/register',
-            ['email' => $failEmail, 'password' => 'pass-f-1', 'name' => 'Fail Bot']);
+            ['email' => $failEmail, 'password' => $pw('f'), 'name' => 'Fail Bot']);
         check('failmail_register', $c === 200);
         $failUserId = $reg6['user_id'] ?? '';
         [$c, $r] = http($baseFail, 'POST', '/auth/recover', ['email' => $failEmail]);
@@ -2798,7 +2800,7 @@ check('binarios_sin_residuales', $residual === []
             && count($fRows) === 1, json_encode($fRow));
         $fCode = $lastCode($failEmail);
         [$c, $r] = http($baseFail, 'POST', '/auth/reset',
-            ['email' => $failEmail, 'code' => $fCode, 'password' => 'nueva-f-1']);
+            ['email' => $failEmail, 'code' => $fCode, 'password' => $pw('nuevaf')]);
         check('failmail_codigo_reintentado_reset_ok', $c === 200
             && ($r['status'] ?? '') === 'ok', json_encode($r));
 
@@ -2807,7 +2809,7 @@ check('binarios_sin_residuales', $residual === []
         // recibió; no queda código activo inútil).
         $deadEmail = "deadmail+$run@example.test";
         [$c, $reg6b] = http($baseFail, 'POST', '/auth/register',
-            ['email' => $deadEmail, 'password' => 'pass-d-1', 'name' => 'Dead Bot']);
+            ['email' => $deadEmail, 'password' => $pw('d'), 'name' => 'Dead Bot']);
         check('deadmail_register', $c === 200);
         $deadUserId = $reg6b['user_id'] ?? '';
         [$c] = http($baseFail, 'POST', '/auth/recover', ['email' => $deadEmail]);
@@ -2824,7 +2826,7 @@ check('binarios_sin_residuales', $residual === []
             && $dRc !== false && $dRc['used_at'] !== null
             && $outboxCount($deadEmail) === 0, json_encode([$dRow, $dRc]));
         [$c, $r] = http($baseFail, 'POST', '/auth/reset',
-            ['email' => $deadEmail, 'code' => '000000', 'password' => 'nueva-d-1']);
+            ['email' => $deadEmail, 'code' => '000000', 'password' => $pw('nuevad')]);
         check('deadmail_reset_invalid', $c === 400
             && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'), json_encode($r));
     } else {
@@ -2838,7 +2840,7 @@ check('binarios_sin_residuales', $residual === []
     // idempotencia): mismo código, misma fila, sin recovery_codes nuevo.
     $crashEmail = "crashmail+$run@example.test";
     [$c, $regC] = http($base, 'POST', '/auth/register',
-        ['email' => $crashEmail, 'password' => 'pass-c-1', 'name' => 'Crash Bot']);
+        ['email' => $crashEmail, 'password' => $pw('c'), 'name' => 'Crash Bot']);
     check('crashmail_register', $c === 200);
     $crashUserId = $regC['user_id'] ?? '';
     [$c] = http($base, 'POST', '/auth/recover', ['email' => $crashEmail]);
@@ -2864,7 +2866,7 @@ check('binarios_sin_residuales', $residual === []
     check('crashmail_sin_tercera_copia', $outboxCount($crashEmail) === 2);
     // El código reenviado sigue siendo el original y funciona en /auth/reset.
     [$c, $r] = http($base, 'POST', '/auth/reset',
-        ['email' => $crashEmail, 'code' => (string) $codeCrash, 'password' => 'nueva-c-1']);
+        ['email' => $crashEmail, 'code' => (string) $codeCrash, 'password' => $pw('nuevac')]);
     check('crashmail_codigo_reset_ok', $c === 200 && ($r['status'] ?? '') === 'ok', json_encode($r));
 
     // Sin pepper: el servicio queda no disponible y no emite ni persiste
@@ -2873,7 +2875,7 @@ check('binarios_sin_residuales', $residual === []
     if ($baseNoPepper !== '') {
         $npEmail = "nopepper+$run@example.test";
         [$c, $reg7] = http($baseNoPepper, 'POST', '/auth/register',
-            ['email' => $npEmail, 'password' => 'pass-n-1', 'name' => 'NoPepper Bot']);
+            ['email' => $npEmail, 'password' => $pw('n'), 'name' => 'NoPepper Bot']);
         check('nopepper_register', $c === 200);
         $npUserId = $reg7['user_id'] ?? '';
         [$c, $r] = http($baseNoPepper, 'POST', '/auth/recover', ['email' => $npEmail]);
@@ -2884,7 +2886,7 @@ check('binarios_sin_residuales', $residual === []
                 . $pdo->quote($npUserId))->fetchColumn() === 0
             && $outboxCount($npEmail) === 0 && $queueRows($npUserId) === []);
         [$c, $r] = http($baseNoPepper, 'POST', '/auth/reset',
-            ['email' => $npEmail, 'code' => '123456', 'password' => 'nueva-n-1']);
+            ['email' => $npEmail, 'code' => '123456', 'password' => $pw('nuevan')]);
         check('nopepper_reset_503', $c === 503
             && ($r['error']['code'] ?? '') === 'RECOVERY_UNAVAILABLE', json_encode($r));
     } else {
@@ -2902,7 +2904,7 @@ check('binarios_sin_residuales', $residual === []
         }
         $pEmail = "$tag+$run@example.test";
         [$c, $regP] = http($baseProd, 'POST', '/auth/register',
-            ['email' => $pEmail, 'password' => 'pass-p-1', 'name' => 'Prod Bot']);
+            ['email' => $pEmail, 'password' => $pw('p'), 'name' => 'Prod Bot']);
         check("{$tag}_register", $c === 200);
         $pUserId = $regP['user_id'] ?? '';
         [$c, $rKnown] = http($baseProd, 'POST', '/auth/recover', ['email' => $pEmail]);
