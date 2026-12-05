@@ -35,6 +35,10 @@ Toda respuesta de error usa HTTP apropiado y cuerpo JSON:
 | 500 | `INTERNAL_ERROR` | Error no controlado del servidor. |
 | 401 | `INVALID_CREDENTIALS` | Email/contraseña incorrectos en login. |
 | 409 | `ACCOUNT_EXISTS` | Registro con un email ya asociado a una cuenta. |
+| 400 | `RESET_INVALID` | `/auth/reset`: código incorrecto, inexistente, ya consumido o consumo ganado por una solicitud concurrente. |
+| 400 | `RESET_EXPIRED` | `/auth/reset`: el código correcto ya caducó (15 min). |
+| 400 | `RESET_TOO_MANY_ATTEMPTS` | `/auth/reset`: 5 intentos fallidos — el código queda bloqueado. |
+| 503 | `RECOVERY_UNAVAILABLE` | `/auth/recover` y `/auth/reset`: recuperación no disponible temporalmente — sin driver de correo real configurado (producción exige `smtp`/`mail`; los simulados no cuentan) o sin secreto `COTIXGO_RECOVERY_PEPPER`. Respuesta uniforme para cualquier correo válido: no revela cuentas ni emite código. |
 
 ## Resultados por operación (`/sync/push`)
 

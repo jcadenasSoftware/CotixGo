@@ -2577,5 +2577,350 @@ check('binarios_sin_residuales', $residual === []
     && !is_file("$logoDir/$logoRef") && !is_file("$logoDir/$logoMismatch"),
     json_encode($residual));
 
+// ============================ Recuperación de contraseña ============================
+// Flujo real: /auth/recover emite código de un solo uso (solo HMAC-SHA-256
+// bajo COTIXGO_RECOVERY_PEPPER en recovery_codes) y lo "envía" por el driver
+// configurado (outbox simulado aquí — solo vale fuera de producción);
+// /auth/reset lo consume. La lectura del outbox es solo del harness — la API
+// nunca lo expone. URLs opcionales (env E2E_BASE_* o $argv[2] para la de
+// TTL corto): servidor con COTIXGO_RECOVERY_TTL_SECONDS pequeño
+// (E2E_BASE_TTL), con driver test-fail (E2E_BASE_FAIL), sin pepper
+// (E2E_BASE_NOPEPPER), en COTIXGO_ENV=production con outbox explícito
+// (E2E_BASE_PROD_OUTBOX) y en producción sin driver (E2E_BASE_PROD_AUTO).
+// E2E_RECOVERY_PEPPER debe coincidir con la clave de los servidores de
+// prueba (valor de prueba, no un secreto real).
+{
+    require_once __DIR__ . '/../src/mail.php';
+    $run = substr(bin2hex(random_bytes(4)), 0, 8);
+    // Contraseñas sintéticas generadas por corrida — ninguna clave literal.
+    $pw = fn(string $tag): string => "pw-$run-$tag";
+    $recEmail = "recovery+$run@example.test";
+    $pepper = getenv('E2E_RECOVERY_PEPPER') ?: 'e2e-pepper-pruebas-0001';
+    // El correo sale por la cola, no por la solicitud: el harness drena con
+    // el worker CLI (mismo mecanismo del cron de hPanel) usando el driver
+    // indicado; la API nunca expone ni el outbox ni la cola.
+    $runMailWorker = function (string $driver): void {
+        $prev = getenv('COTIXGO_MAIL_DRIVER');
+        putenv('COTIXGO_MAIL_DRIVER=' . $driver);
+        shell_exec(PHP_BINARY . ' -c ' . escapeshellarg(dirname(__DIR__) . '/dev.ini')
+            . ' ' . escapeshellarg(dirname(__DIR__) . '/tools/mail_worker.php'));
+        $prev === false ? putenv('COTIXGO_MAIL_DRIVER') : putenv('COTIXGO_MAIL_DRIVER=' . $prev);
+    };
+    $queueRows = function (string $uid) use ($pdo): array {
+        return $pdo->query('SELECT mq.* FROM mail_queue mq
+            JOIN recovery_codes rc ON rc.id = mq.recovery_code_id
+            WHERE rc.user_id = ' . $pdo->quote($uid) . ' ORDER BY mq.id')->fetchAll();
+    };
+    $outboxCount = fn(string $em): int =>
+        (int) $pdo->query('SELECT COUNT(*) FROM mail_outbox WHERE email = ' . $pdo->quote($em))->fetchColumn();
+    $lastCode = function (string $em) use ($pdo): ?string {
+        $q = $pdo->query('SELECT body FROM mail_outbox WHERE email = ' . $pdo->quote($em) . ' ORDER BY id DESC LIMIT 1');
+        $body = $q->fetchColumn();
+        return ($body !== false && preg_match('/es: (\d{6})/', (string) $body, $m)) ? $m[1] : null;
+    };
+
+    [$c, $reg3] = http($base, 'POST', '/auth/register',
+        ['email' => $recEmail, 'password' => $pw('vieja'), 'name' => 'Recovery Bot']);
+    check('recovery_register', $c === 200);
+    $recUserId = $reg3['user_id'] ?? '';
+    $recToken = $reg3['token'] ?? '';
+
+    // Respuesta genérica: correo inexistente produce el mismo 200 y no escribe.
+    $before = $outboxCount('nadie-' . $run . '@example.test');
+    [$c, $r] = http($base, 'POST', '/auth/recover', ['email' => 'nadie-' . $run . '@example.test']);
+    check('recover_generico_desconocido', $c === 200 && ($r['status'] ?? '') === 'ok'
+        && $outboxCount('nadie-' . $run . '@example.test') === $before, json_encode($r));
+
+    // Email malformado → 400 de validación (no revela existencia: no puede existir).
+    [$c] = http($base, 'POST', '/auth/recover', ['email' => 'no-es-email']);
+    check('recover_email_invalido_400', $c === 400);
+
+    // Cuenta real → 200 uniforme + correo ENCOLADO sin invocar el
+    // transporte: la fila de mail_queue queda 'pending' con payload cifrado
+    // y mail_outbox sigue vacío — la solicitud HTTP terminó sin tocar el
+    // driver (el SMTP no corre dentro del request: no hay demora reveladora).
+    [$c, $r] = http($base, 'POST', '/auth/recover', ['email' => $recEmail]);
+    $qRows = $queueRows($recUserId);
+    check('recover_encola_sin_transporte', $c === 200 && ($r['status'] ?? '') === 'ok'
+        && count($qRows) === 1 && ($qRows[0]['status'] ?? '') === 'pending'
+        && $outboxCount($recEmail) === 0, json_encode($r) . ' q=' . count($qRows));
+
+    // El payload de la cola nunca lleva el código en claro: solo se abre
+    // con la clave derivada del pepper configurado en el servidor.
+    $code1 = mailQueueDecrypt((string) ($qRows[0]['payload'] ?? ''));
+    check('queue_payload_descifrable', $code1 !== null && preg_match('/^\d{6}$/', $code1) === 1);
+    check('queue_payload_sin_codigo_claro', $code1 !== null
+        && !str_contains((string) $qRows[0]['payload'], $code1));
+    $prevPepper = getenv('COTIXGO_RECOVERY_PEPPER');
+    putenv('COTIXGO_RECOVERY_PEPPER=otra-clave-distinta-0000');
+    $wrong = mailQueueDecrypt((string) $qRows[0]['payload']);
+    $prevPepper === false ? putenv('COTIXGO_RECOVERY_PEPPER')
+        : putenv('COTIXGO_RECOVERY_PEPPER=' . $prevPepper);
+    check('queue_payload_clave_incorrecta_null', $wrong === null);
+
+    // HMAC con clave del servidor: lo persistido NO es el SHA-256 plano del
+    // código (10^6 combinaciones offline) sino su HMAC-SHA-256 bajo el
+    // pepper configurado — exactamente el valor que el endpoint compara.
+    $storedHash = (string) $pdo->query('SELECT code_hash FROM recovery_codes WHERE user_id = '
+        . $pdo->quote($recUserId) . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
+    check('recover_hash_hmac_no_sha256_plano', $code1 !== null
+        && $storedHash !== hash('sha256', $code1)
+        && $storedHash === hash_hmac('sha256', $code1, $pepper));
+
+    // Drenaje: el worker entrega UNA vez; una segunda pasada no duplica
+    // (una cola por código, reclamo atómico pending→sending→sent).
+    $runMailWorker('outbox');
+    $qRows = $queueRows($recUserId);
+    check('worker_entrega_una_vez', $outboxCount($recEmail) === 1
+        && ($qRows[0]['status'] ?? '') === 'sent' && $qRows[0]['sent_at'] !== null,
+        json_encode($qRows));
+    $runMailWorker('outbox');
+    check('worker_segunda_pasada_sin_duplicados', $outboxCount($recEmail) === 1
+        && count($qRows) === 1);
+    check('outbox_codigo_coincide_encolado', $lastCode($recEmail) === $code1);
+
+    // Enfriamiento: segunda solicitud inmediata no emite ni encola ni
+    // escribe (silencio).
+    [$c, $r] = http($base, 'POST', '/auth/recover', ['email' => $recEmail]);
+    check('recover_cooldown_silencioso', $c === 200 && $outboxCount($recEmail) === 1
+        && count($queueRows($recUserId)) === 1, json_encode($r));
+
+    // Código incorrecto → RESET_INVALID y attempts++ en recovery_codes.
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $recEmail, 'code' => '000000', 'password' => $pw('nueva')]);
+    $att = (int) $pdo->query('SELECT attempts FROM recovery_codes WHERE user_id = ' . $pdo->quote($recUserId)
+        . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
+    check('reset_codigo_incorrecto', $c === 400 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID')
+        && $att === 1, json_encode($r) . " att=$att");
+
+    // Código correcto → 200: contraseña nueva funciona, la vieja ya no, y el
+    // token previo queda invalidado (todas las sesiones se cierran).
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $recEmail, 'code' => $code1, 'password' => $pw('nueva')]);
+    check('reset_exitoso', $c === 200 && ($r['status'] ?? '') === 'ok', json_encode($r));
+
+    [$c] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => $pw('vieja')]);
+    check('reset_vieja_password_401', $c === 401);
+    [$c, $r] = http($base, 'POST', '/auth/login', ['email' => $recEmail, 'password' => $pw('nueva')]);
+    check('reset_login_nueva_password', $c === 200 && ($r['user_id'] ?? '') === $recUserId, json_encode($r));
+    [$c] = http($base, 'GET', '/sync/pull?cursor=0', null, $recToken);
+    check('reset_invalida_tokens_401', $c === 401);
+
+    // Reutilización: el mismo código ya consumido → RESET_INVALID.
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $recEmail, 'code' => $code1, 'password' => $pw('otra')]);
+    check('reset_codigo_reusado', $c === 400 && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'),
+        json_encode($r));
+
+    // Guardia atómica a nivel SQL: la actualización condicional que consume
+    // el código (used_at IS NULL) sobre un código ya consumido afecta 0
+    // filas — es lo que hace fallar a un competidor que llega tarde dentro
+    // de su propia transacción (ver además tests/recovery_race.php).
+    $consumedId = (int) $pdo->query('SELECT id FROM recovery_codes WHERE user_id = '
+        . $pdo->quote($recUserId) . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
+    $guard = $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL');
+    $guard->execute([nowUtc(), $consumedId]);
+    check('reset_consumo_condicional_0_filas', $guard->rowCount() === 0);
+
+    // Bloqueo por intentos: 5 códigos malos sobre el código vigente de otra
+    // cuenta → la sexta vez (aun correcta) da RESET_TOO_MANY_ATTEMPTS.
+    [$c, $reg4] = http($base, 'POST', '/auth/register',
+        ['email' => "lockout+$run@example.test", 'password' => $pw('uno'), 'name' => 'Lock Bot']);
+    check('lockout_register', $c === 200);
+    $lockUserId = $reg4['user_id'] ?? '';
+    [$c] = http($base, 'POST', '/auth/recover', ['email' => "lockout+$run@example.test"]);
+    $runMailWorker('outbox');
+    $code2 = $lastCode("lockout+$run@example.test");
+    check('lockout_codigo_emitido', $code2 !== null);
+    for ($i = 1; $i <= 5; $i++) {
+        [$c, $r] = http($base, 'POST', '/auth/reset',
+            ['email' => "lockout+$run@example.test", 'code' => '9' . str_pad((string) $i, 5, '0', STR_PAD_LEFT),
+             'password' => $pw('ignored')]);
+        if ($i <= 5) {
+            check("lockout_intento_{$i}_INVALID", $c === 400
+                && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'), "i=$i " . json_encode($r));
+        }
+    }
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => "lockout+$run@example.test", 'code' => $code2, 'password' => $pw('ignored')]);
+    check('reset_bloqueado_TOO_MANY', $c === 400
+        && str_contains($r['error']['code'] ?? '', 'RESET_TOO_MANY_ATTEMPTS'), json_encode($r));
+
+    // Expiración: solo si se pasa la URL de un servidor con TTL corto.
+    $baseShort = getenv('E2E_BASE_TTL') ?: ($argv[2] ?? '');
+    if ($baseShort !== '') {
+        [$c, $reg5] = http($baseShort, 'POST', '/auth/register',
+            ['email' => "expired+$run@example.test", 'password' => $pw('x'), 'name' => 'Exp Bot']);
+        check('expired_register', $c === 200);
+        [$c] = http($baseShort, 'POST', '/auth/recover', ['email' => "expired+$run@example.test"]);
+        $runMailWorker('outbox');
+        $code3 = $lastCode("expired+$run@example.test");
+        check('expired_codigo_emitido', $code3 !== null);
+        sleep(6); // TTL=4s en el servidor secundario → expira durante la espera.
+        [$c, $r] = http($baseShort, 'POST', '/auth/reset',
+            ['email' => "expired+$run@example.test", 'code' => $code3, 'password' => $pw('nuevax')]);
+        check('reset_codigo_expirado', $c === 400
+            && str_contains($r['error']['code'] ?? '', 'RESET_EXPIRED'), json_encode($r));
+    } else {
+        echo "SKIP reset_codigo_expirado (sin URL de TTL corto en argv[2])\n";
+    }
+
+    // Envío fallido (worker con driver test-fail): el código queda vivo
+    // hasta agotar reintentos; un reintento posterior con transporte sano
+    // entrega el MISMO código (sin duplicar correos ni códigos válidos).
+    $baseFail = getenv('E2E_BASE_FAIL') ?: '';
+    if ($baseFail !== '') {
+        $failEmail = "failmail+$run@example.test";
+        [$c, $reg6] = http($baseFail, 'POST', '/auth/register',
+            ['email' => $failEmail, 'password' => $pw('f'), 'name' => 'Fail Bot']);
+        check('failmail_register', $c === 200);
+        $failUserId = $reg6['user_id'] ?? '';
+        [$c, $r] = http($baseFail, 'POST', '/auth/recover', ['email' => $failEmail]);
+        $fRows = $queueRows($failUserId);
+        check('failmail_recover_200_uniforme', $c === 200 && ($r['status'] ?? '') === 'ok'
+            && count($fRows) === 1 && ($fRows[0]['status'] ?? '') === 'pending',
+            json_encode($r));
+
+        // Primer intento con transporte caído: falla y se programa reintento;
+        // el código sigue activo (nadie lo recibió aún, pero puede llegar).
+        $runMailWorker('test-fail');
+        $fRow = $queueRows($failUserId)[0];
+        check('failmail_primer_fallo_reintenta', ($fRow['status'] ?? '') === 'pending'
+            && (int) $fRow['attempts'] === 1 && $fRow['sent_at'] === null, json_encode($fRow));
+
+        // Reintento con transporte sano (forzando el vencimiento de la espera):
+        // entrega el mismo código — ni correo duplicado ni código nuevo.
+        $pdo->exec('UPDATE mail_queue SET next_retry_at = ' . $pdo->quote(nowUtc()));
+        $runMailWorker('outbox');
+        $fRow = $queueRows($failUserId)[0];
+        check('failmail_reintento_entrega', ($fRow['status'] ?? '') === 'sent'
+            && $outboxCount($failEmail) === 1
+            && (int) $pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE user_id = '
+                . $pdo->quote($failUserId))->fetchColumn() === 1
+            && count($fRows) === 1, json_encode($fRow));
+        $fCode = $lastCode($failEmail);
+        [$c, $r] = http($baseFail, 'POST', '/auth/reset',
+            ['email' => $failEmail, 'code' => $fCode, 'password' => $pw('nuevaf')]);
+        check('failmail_codigo_reintentado_reset_ok', $c === 200
+            && ($r['status'] ?? '') === 'ok', json_encode($r));
+
+        // Agotamiento: otro usuario con transporte caído consume sus 4
+        // intentos → la entrega muere Y el código se invalida (nadie lo
+        // recibió; no queda código activo inútil).
+        $deadEmail = "deadmail+$run@example.test";
+        [$c, $reg6b] = http($baseFail, 'POST', '/auth/register',
+            ['email' => $deadEmail, 'password' => $pw('d'), 'name' => 'Dead Bot']);
+        check('deadmail_register', $c === 200);
+        $deadUserId = $reg6b['user_id'] ?? '';
+        [$c] = http($baseFail, 'POST', '/auth/recover', ['email' => $deadEmail]);
+        for ($i = 1; $i <= 4; $i++) {
+            $runMailWorker('test-fail');
+            $pdo->exec('UPDATE mail_queue SET next_retry_at = ' . $pdo->quote(nowUtc())
+                . " WHERE status = 'pending'");
+        }
+        $dRow = $queueRows($deadUserId)[0];
+        $dRc = $pdo->query('SELECT used_at FROM recovery_codes WHERE user_id = '
+            . $pdo->quote($deadUserId))->fetch();
+        check('deadmail_agotado_dead_y_codigo_invalidado',
+            ($dRow['status'] ?? '') === 'dead' && (int) $dRow['attempts'] >= 4
+            && $dRc !== false && $dRc['used_at'] !== null
+            && $outboxCount($deadEmail) === 0, json_encode([$dRow, $dRc]));
+        [$c, $r] = http($baseFail, 'POST', '/auth/reset',
+            ['email' => $deadEmail, 'code' => '000000', 'password' => $pw('nuevad')]);
+        check('deadmail_reset_invalid', $c === 400
+            && str_contains($r['error']['code'] ?? '', 'RESET_INVALID'), json_encode($r));
+    } else {
+        echo "SKIP failmail_* / deadmail_* (sin E2E_BASE_FAIL)\n";
+    }
+
+    // Interrupción post-aceptación: el transporte acepta el correo y el
+    // worker muere antes de marcar 'sent' → la fila queda 'sending' y el
+    // outbox ya tiene una copia. La siguiente pasada reencola el huérfano
+    // y REENVÍA el mismo mensaje (at-least-once — SMTP no tiene clave de
+    // idempotencia): mismo código, misma fila, sin recovery_codes nuevo.
+    $crashEmail = "crashmail+$run@example.test";
+    [$c, $regC] = http($base, 'POST', '/auth/register',
+        ['email' => $crashEmail, 'password' => $pw('c'), 'name' => 'Crash Bot']);
+    check('crashmail_register', $c === 200);
+    $crashUserId = $regC['user_id'] ?? '';
+    [$c] = http($base, 'POST', '/auth/recover', ['email' => $crashEmail]);
+    check('crashmail_encolado', count($queueRows($crashUserId)) === 1);
+    $runMailWorker('test-crash'); // acepta en mail_outbox y exit(1) antes de 'sent'
+    $cRows = $queueRows($crashUserId);
+    check('crashmail_worker_muere_en_sending', count($cRows) === 1
+        && ($cRows[0]['status'] ?? '') === 'sending' && $outboxCount($crashEmail) === 1,
+        json_encode($cRows));
+    $codeCrash = $lastCode($crashEmail);
+    // Siguiente pasada: el huérfano 'sending' se reencola y se entrega otra
+    // vez — duplicado acotado a la ventana aceptar→marcar; el MISMO código
+    // (el payload cifrado no cambia) y jamás un código nuevo.
+    $runMailWorker('outbox');
+    $cRows = $queueRows($crashUserId);
+    check('crashmail_reintento_mismo_codigo', count($cRows) === 1
+        && ($cRows[0]['status'] ?? '') === 'sent' && $outboxCount($crashEmail) === 2
+        && $lastCode($crashEmail) !== null && $lastCode($crashEmail) === $codeCrash
+        && (int) $pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE user_id = '
+            . $pdo->quote($crashUserId))->fetchColumn() === 1, json_encode($cRows));
+    // Una tercera pasada no produce más copias.
+    $runMailWorker('outbox');
+    check('crashmail_sin_tercera_copia', $outboxCount($crashEmail) === 2);
+    // El código reenviado sigue siendo el original y funciona en /auth/reset.
+    [$c, $r] = http($base, 'POST', '/auth/reset',
+        ['email' => $crashEmail, 'code' => (string) $codeCrash, 'password' => $pw('nuevac')]);
+    check('crashmail_codigo_reset_ok', $c === 200 && ($r['status'] ?? '') === 'ok', json_encode($r));
+
+    // Sin pepper: el servicio queda no disponible y no emite ni persiste
+    // nada — nunca un código con hash sin clave.
+    $baseNoPepper = getenv('E2E_BASE_NOPEPPER') ?: '';
+    if ($baseNoPepper !== '') {
+        $npEmail = "nopepper+$run@example.test";
+        [$c, $reg7] = http($baseNoPepper, 'POST', '/auth/register',
+            ['email' => $npEmail, 'password' => $pw('n'), 'name' => 'NoPepper Bot']);
+        check('nopepper_register', $c === 200);
+        $npUserId = $reg7['user_id'] ?? '';
+        [$c, $r] = http($baseNoPepper, 'POST', '/auth/recover', ['email' => $npEmail]);
+        check('nopepper_recover_503', $c === 503
+            && ($r['error']['code'] ?? '') === 'RECOVERY_UNAVAILABLE', json_encode($r));
+        check('nopepper_sin_filas',
+            (int) $pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE user_id = '
+                . $pdo->quote($npUserId))->fetchColumn() === 0
+            && $outboxCount($npEmail) === 0 && $queueRows($npUserId) === []);
+        [$c, $r] = http($baseNoPepper, 'POST', '/auth/reset',
+            ['email' => $npEmail, 'code' => '123456', 'password' => $pw('nuevan')]);
+        check('nopepper_reset_503', $c === 503
+            && ($r['error']['code'] ?? '') === 'RECOVERY_UNAVAILABLE', json_encode($r));
+    } else {
+        echo "SKIP nopepper_* (sin E2E_BASE_NOPEPPER)\n";
+    }
+
+    // Producción: outbox explícito se rechaza (nunca códigos en claro) y,
+    // sin driver real, /auth/recover responde 503 uniforme para cualquier
+    // correo válido sin consultar la cuenta ni escribir nada.
+    foreach ([['E2E_BASE_PROD_OUTBOX', 'prodoutbox'], ['E2E_BASE_PROD_AUTO', 'prodauto']] as [$envVar, $tag]) {
+        $baseProd = getenv($envVar) ?: '';
+        if ($baseProd === '') {
+            echo "SKIP {$tag}_* (sin $envVar)\n";
+            continue;
+        }
+        $pEmail = "$tag+$run@example.test";
+        [$c, $regP] = http($baseProd, 'POST', '/auth/register',
+            ['email' => $pEmail, 'password' => $pw('p'), 'name' => 'Prod Bot']);
+        check("{$tag}_register", $c === 200);
+        $pUserId = $regP['user_id'] ?? '';
+        [$c, $rKnown] = http($baseProd, 'POST', '/auth/recover', ['email' => $pEmail]);
+        check("{$tag}_recover_503", $c === 503
+            && ($rKnown['error']['code'] ?? '') === 'RECOVERY_UNAVAILABLE', json_encode($rKnown));
+        // Uniforme: correo registrado y correo inexistente → mismo estado y cuerpo.
+        [$c, $rUnknown] = http($baseProd, 'POST', '/auth/recover',
+            ['email' => "nadie-$tag-$run@example.test"]);
+        check("{$tag}_respuesta_uniforme", $c === 503 && $rUnknown === $rKnown,
+            json_encode($rUnknown));
+        check("{$tag}_sin_filas",
+            (int) $pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE user_id = '
+                . $pdo->quote($pUserId))->fetchColumn() === 0
+            && $outboxCount($pEmail) === 0 && $queueRows($pUserId) === []);
+    }
+}
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail > 0 ? 1 : 0);

@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -75,21 +76,35 @@ fun AccountScreen(
     onRegister: (name: String, email: String, pass: String) -> Unit,
     onLogin: (email: String, pass: String) -> Unit,
     onRecover: (email: String) -> Unit,
+    onResetPassword: (email: String, code: String, pass: String) -> Unit = { _, _, _ -> },
+    recoveryRequested: Boolean = false,
     onSyncNow: () -> Unit,
     onSwitchAccount: (currentPass: String, newEmail: String, newPass: String, confirmed: Boolean) -> Unit,
     onSetBaseUrl: (String) -> Unit,
     onConflicts: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var mode by remember { mutableStateOf("menu") } // menu | register | login | recover | switch
+    var mode by remember { mutableStateOf("menu") } // menu | register | login | recover | reset | switch
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var newEmail by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var confirmPass by remember { mutableStateOf("") }
     var confirmed by remember { mutableStateOf(false) }
     var baseUrl by remember { mutableStateOf(apiBaseUrl) }
     val loginMode = boundEmail == null && mode == "login"
+
+    // El paso a ingresar el código solo ocurre cuando el servidor aceptó la
+    // solicitud (recoveryRequested false→true): si la recuperación no está
+    // disponible, el usuario se queda en el formulario con el aviso.
+    LaunchedEffect(recoveryRequested) {
+        if (recoveryRequested && mode == "recover") {
+            code = ""
+            mode = "reset"
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -205,14 +220,78 @@ fun AccountScreen(
                         }
                     }
                     "recover" -> {
-                        Text("Recuperación por correo (simulada en desarrollo local: no se envía correo real).",
+                        Text("¿Olvidaste tu contraseña?",
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("Te enviaremos un código de un solo uso si el correo está registrado. La respuesta es la misma en cualquier caso.",
                             color = MaterialTheme.colorScheme.secondary)
                         OutlinedTextField(value = email, onValueChange = { email = it },
-                            label = { Text("Correo") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        Button(onClick = { onRecover(email) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Solicitar recuperación")
+                            label = { Text("Correo") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Done,
+                            ))
+                        Button(onClick = { onRecover(email) },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = email.contains('@')) {
+                            Text("Enviar código")
                         }
                         TextButton(onClick = { mode = "login" }) { Text("Volver") }
+                    }
+                    "reset" -> {
+                        Text("Restablecer contraseña",
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("Ingresa el código de 6 dígitos que recibiste por correo y tu nueva contraseña.",
+                            color = MaterialTheme.colorScheme.secondary)
+                        OutlinedTextField(value = email, onValueChange = { email = it },
+                            label = { Text("Correo") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next,
+                            ))
+                        OutlinedTextField(
+                            value = code,
+                            onValueChange = { code = it.filter(Char::isDigit).take(6) },
+                            label = { Text("Código de 6 dígitos") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.NumberPassword,
+                                imeAction = ImeAction.Next,
+                            ))
+                        OutlinedTextField(
+                            value = newPass, onValueChange = { newPass = it },
+                            label = { Text("Contraseña nueva") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Next,
+                            ),
+                            supportingText = { Text("Mínimo 6 caracteres") })
+                        OutlinedTextField(
+                            value = confirmPass, onValueChange = { confirmPass = it },
+                            label = { Text("Confirmar contraseña") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            isError = confirmPass.isNotEmpty() && confirmPass != newPass,
+                            supportingText = {
+                                if (confirmPass.isNotEmpty() && confirmPass != newPass) {
+                                    Text("Las contraseñas no coinciden")
+                                }
+                            })
+                        Button(onClick = { onResetPassword(email, code, newPass) },
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            enabled = email.contains('@') && code.length == 6
+                                && newPass.length >= 6 && confirmPass == newPass) {
+                            Text("Restablecer contraseña")
+                        }
+                        TextButton(onClick = { mode = "recover" }) {
+                            Text("Solicitar otro código")
+                        }
+                        TextButton(onClick = { mode = "login" }) { Text("Volver a iniciar sesión") }
                     }
                     else -> {
                         Button(onClick = { mode = "register" }, modifier = Modifier.fillMaxWidth()) {
