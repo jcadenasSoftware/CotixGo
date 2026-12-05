@@ -43,7 +43,12 @@ object TestIsolation {
 
     /** Borra unas preferencias de prueba; el nombre debe venir de [name]. */
     fun deletePrefs(ctx: Context, prefsName: String) {
-        ctx.deleteSharedPreferences(name(prefsName))
+        // commit() sincrónico (aunque sea vacío) drena los apply() en vuelo
+        // antes de borrar el archivo — sin él, la cola de escritura async
+        // puede recrear el XML ya eliminado y dejar residuo.
+        ctx.getSharedPreferences(name(prefsName), Context.MODE_PRIVATE)
+            .edit().commit()
+        ctx.deleteSharedPreferences(prefsName)
     }
 
     /** Artefactos reales bajo vigilancia: existencia + contenido. */

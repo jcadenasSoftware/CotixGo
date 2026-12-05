@@ -790,6 +790,11 @@ class SyncRepository(
         val user = db.userDao().get() ?: return
         db.profileDao().observeForUser(user.id).first().forEach { p ->
             val ref = p.logoRef?.takeIf { LogoStore.isValidRef(it) } ?: return@forEach
+            // Igual que las fotos (pendingSync=0): el binario solo viaja cuando
+            // el metadato vigente del perfil ya fue aceptado — última op del
+            // perfil resuelta (DONE) o sin ops locales (llegó por pull).
+            val latest = db.syncDao().allOpsForEntity(EntityTypes.PROFILE, p.id).lastOrNull()
+            if (latest != null && latest.state != "DONE") return@forEach
             if (LogoStore.exists(session.context, ref)) {
                 if (!session.logoUploadDone(ref)) {
                     val bytes = LogoStore.bytes(session.context, ref)
