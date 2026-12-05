@@ -29,3 +29,33 @@ Respuesta de `GET /health`: `{"status":"ok","service":"cotixgo-api"}`. La recupe
 ## Despliegue (Hostinger)
 
 El docroot del virtual host debe apuntar a `backend/public/`. El archivo `.htaccess` dirige todas las rutas al front controller.
+
+Disposición en el sitio (hosting compartido, subdominio dedicado `cotixgo.jcadenas.com` con docroot `public_html/`):
+
+```
+<raiz-del-sitio>/
+  public_html/          ← contenido de backend/public (index.php, .htaccess)
+  src/                  ← backend/src
+  migrations/           ← backend/migrations
+  tools/                ← backend/tools
+  storage/              ← backend/storage (photos/, logos/ — fuera del docroot,
+                         protegido además por su propio .htaccess)
+  cotixgo-config.php    ← credenciales reales, fuera del docroot y de Git
+```
+
+`index.php` resuelve `../src/` relativo a su propio directorio, así que basta con
+que `src/` quede como hermano del docroot. Los binarios y la configuración quedan
+fuera del acceso público por construcción.
+
+**Credenciales:** el hosting compartido no permite definir variables de entorno
+por sitio. `bootstrap.php` carga `../cotixgo-config.php` (relativo a `src/`) si
+existe; el archivo hace `putenv()` de `COTIXGO_DB_DSN`, `COTIXGO_DB_USER` y
+`COTIXGO_DB_PASS` (plantilla: `backend/cotixgo-config.example.php`, excluido por
+`.gitignore`).
+
+**Migraciones:** `php tools/migrate.php` con las variables `COTIXGO_DB_*` del
+entorno o cargando el config privado (el CLI sí recibe `putenv` del archivo).
+
+**Correo de recuperación:** pendiente — `mail_outbox` es solo un outbox local; el
+endpoint de restablecimiento y el proveedor SMTP siguen sin implementar
+(docs/03 registro 1.24 y nota de §4).
