@@ -336,11 +336,17 @@ class Session(
     fun logoUploadDone(ref: String): Boolean = plain.getBoolean("logo_up:$ref", false)
     fun markLogoUploadDone(ref: String) { plain.edit().putBoolean("logo_up:$ref", true).apply() }
 
-    /** Epoch ms del último ciclo de sincronización completado con éxito;
-     *  0 = este dispositivo aún no sincronizó con la cuenta vinculada. */
+    /** Epoch ms del último ciclo de sincronización completado con éxito,
+     *  guardado por cuenta (`last_sync_at:<userId>`): la marca de otra
+     *  cuenta nunca se muestra; 0 = esta cuenta aún no sincronizó aquí.
+     *  Re-entrar a la misma cuenta conserva su fecha. */
     var lastSyncAt: Long
-        get() = plain.getLong("last_sync_at", 0L)
-        set(v) = plain.edit().putLong("last_sync_at", v).apply()
+        get() = accountUserId?.let { plain.getLong("last_sync_at:$it", 0L) } ?: 0L
+        set(v) {
+            val uid = accountUserId ?: return
+            // La clave sin alcance era de una iteración previa: purgarla.
+            plain.edit().remove("last_sync_at").putLong("last_sync_at:$uid", v).apply()
+        }
 
     var apiBaseUrl: String
         // La URL guardada solo aplica en debug: una URL de desarrollo nunca
