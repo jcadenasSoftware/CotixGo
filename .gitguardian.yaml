@@ -1,0 +1,9 @@
+# GitGuardian (app de GitHub). Las pruebas E2E/de concurrencia contienen
+# credenciales SINTÉTICAS de fixtures (contraseñas pw-*, correos
+# @example.test/@test.local, peppers de prueba) que nunca son secretos
+# reales: se excluyen para evitar falsos positivos recurrentes. Fuera de
+# backend/tests/ no se excluye nada.
+version: 2
+secret:
+  ignored_paths:
+    - 'backend/tests/**'
