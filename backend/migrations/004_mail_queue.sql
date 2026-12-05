@@ -6,7 +6,9 @@
 -- status: pending → sending (reclamo atómico del worker) → sent | dead.
 -- next_retry_at aplaza los reintentos; attempts acota el número máximo.
 -- recovery_code_id enlaza la entrega con el código emitido (UNIQUE: una
--- cola por código — ningún reintento crea correos duplicados).
+-- sola FILA de cola por código — evita encolar el mismo envío dos veces;
+-- no garantiza una sola ENTREGA: un reenvío tras interrupción puede
+-- entregar el mismo mensaje otra vez — ver semántica abajo).
 -- Semántica: AL MENOS UNA VEZ — SMTP no tiene clave de idempotencia; si el
 -- worker muere tras la aceptación y antes de 'sent', la fila 'sending'
 -- huérfana se reencola y el MISMO mensaje (mismo código, mismo Message-ID)

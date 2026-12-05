@@ -271,7 +271,9 @@ function mailQueueCfg(string $key, int $default): int
  * - GET_LOCK serializa workers: el cron de hPanel y el drenaje
  *   post-respuesta compiten por el mismo lock — solo uno trabaja a la
  *   vez, así que ninguna fila activa se procesa simultáneamente.
- * - Reclamo atómico pending→sending: ningún reintento duplica un correo.
+ * - Reclamo atómico pending→sending: dos pasadas nunca procesan la misma
+ *   fila a la vez (un reintento legítimo sí puede reenviar el mismo
+ *   mensaje tras una interrupción — ver at-least-once abajo).
  * - Recuperación de 'sending' huérfanos: solo se ejecuta ya con el lock
  *   tomado — cualquier fila 'sending' visible aquí pertenece a un worker
  *   muerto (uno vivo seguiría reteniendo el lock y esta pasada no correría).
