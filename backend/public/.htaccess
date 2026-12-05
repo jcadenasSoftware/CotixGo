@@ -1,5 +1,13 @@
 # CotixGo API — todo el tráfico pasa por el front controller.
 RewriteEngine On
+
+# La API solo responde en su subdominio dedicado. En Hostinger el docroot
+# del subdominio vive dentro del public_html del dominio padre, así que sin
+# esta guarda los endpoints también contestarían bajo el dominio padre.
+# Si se despliega en otro host, ajustar el hostname aquí.
+RewriteCond %{HTTP_HOST} !^cotixgo\.jcadenas\.com$ [NC]
+RewriteRule ^ - [F,L]
+
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.php [QSA,L]
