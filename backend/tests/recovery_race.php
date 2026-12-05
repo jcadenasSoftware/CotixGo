@@ -73,6 +73,10 @@ $userId = $reg['user_id'] ?? '';
 
 [$c] = http($base, 'POST', '/auth/recover', ['email' => $email]);
 check('race_recover_200', $c === 200);
+// El correo sale por la cola, no por la solicitud: drenar con el worker
+// (outbox simulado) para que el "correo" llegue a mail_outbox.
+shell_exec(PHP_BINARY . ' -c ' . escapeshellarg(__DIR__ . '/../dev.ini')
+    . ' ' . escapeshellarg(__DIR__ . '/../tools/mail_worker.php'));
 $rc = $pdo->query('SELECT id FROM recovery_codes WHERE user_id = ' . $pdo->quote($userId)
     . ' ORDER BY id DESC LIMIT 1')->fetch();
 check('race_codigo_emitido', $rc !== false, 'sin fila en recovery_codes');

@@ -23,8 +23,9 @@ putenv('COTIXGO_DB_PASS=REEMPLAZAR_PASSWORD');
 putenv('COTIXGO_ENV=production');
 
 // Recuperación de contraseña — OBLIGATORIO para que el servicio opere.
-// Secreto del HMAC-SHA-256 de los códigos de un solo uso; sin él (o con
-// menos de 16 caracteres) /auth/recover y /auth/reset responden
+// Secreto del HMAC-SHA-256 de los códigos de un solo uso Y origen de la
+// clave de cifrado de la cola de correo (mail_queue viaja cifrada); sin él
+// (o con menos de 16 caracteres) /auth/recover y /auth/reset responden
 // RECOVERY_UNAVAILABLE y jamás se persiste un código con hash sin clave.
 // Generar: php -r "echo bin2hex(random_bytes(32));"
 // putenv('COTIXGO_RECOVERY_PEPPER=REEMPLAZAR_CON_64_HEX');
@@ -40,3 +41,10 @@ putenv('COTIXGO_ENV=production');
 // putenv('COTIXGO_MAIL_FROM=REEMPLAZAR_BUZON');
 // putenv('COTIXGO_MAIL_FROMNAME=CotixGo');
 // putenv('COTIXGO_PHPMAILER_AUTOLOAD=/home/USUARIO/vendor/autoload.php');
+
+// Cola de correo (entrega asíncrona — el transporte no corre dentro de la
+// solicitud HTTP). Drenaje: post-respuesta cuando el SAPI lo permite +
+// worker por cron de hPanel (tools/mail_worker.php). Valores por defecto:
+// putenv('COTIXGO_MAILQ_MAX_ATTEMPTS=4');     // fallos antes de dead + invalidar el código
+// putenv('COTIXGO_MAILQ_RETRY_SECONDS=300');  // espera entre reintentos
+// putenv('COTIXGO_MAILQ_BATCH=25');           // correos por pasada del worker

@@ -88,20 +88,26 @@ paths:
       description: >-
         Si el correo está registrado, genera un código de 6 dígitos de un
         solo uso (CSPRNG; el servidor guarda solo su HMAC-SHA-256 bajo la
-        clave privada `COTIXGO_RECOVERY_PEPPER`) y lo envía por el driver de
-        correo configurado (`COTIXGO_MAIL_DRIVER`: `auto` por defecto →
-        `smtp` si hay credenciales, `outbox` solo en `COTIXGO_ENV=dev|test`;
-        `mail` explícito; los simulados `outbox`/`test-fail` están prohibidos
-        en producción). Caducidad 15 min, máx. 5 intentos por código,
+        clave privada `COTIXGO_RECOVERY_PEPPER`) y **encola** el correo en
+        `mail_queue` — el payload va cifrado AES-256-GCM con clave derivada
+        del pepper — sin invocar el transporte dentro de la solicitud. El
+        drenaje lo hace `tools/mail_worker.php` (cron) o, si el SAPI permite
+        cerrar la respuesta y seguir, tras responder. Así el tiempo de
+        respuesta no distingue correo registrado de desconocido. Drivers
+        (`COTIXGO_MAIL_DRIVER`): `auto` por defecto → `smtp` si hay
+        credenciales, `outbox` solo en `COTIXGO_ENV=dev|test`; `mail`
+        explícito; los simulados `outbox`/`test-fail` están prohibidos en
+        producción. Caducidad 15 min, máx. 5 intentos por código,
         enfriamiento de 60 s entre emisiones, máx. 3 códigos/hora por cuenta
         y 20/hora por IP — los límites se aplican en silencio. **Siempre
         devuelve 200** con el mismo cuerpo, tanto si la cuenta existe como
-        si no — incluido el caso de envío fallido (el código se invalida
-        para no quedar activo sin que nadie lo reciba): nunca revela el
-        registro ni la emisión. Si el servicio no puede entregar correo
-        (producción sin driver real, o falta el secreto de hash) responde
-        **503 `RECOVERY_UNAVAILABLE`** con el mismo cuerpo para cualquier
-        correo válido, antes de consultar la cuenta y sin escribir nada.
+        si no — incluido el caso de envío fallido (la cola reintenta y, al
+        agotar, invalida el código para no quedar activo sin que nadie lo
+        reciba): nunca revela el registro ni la emisión. Si el servicio no
+        puede entregar correo (producción sin driver real, o falta el
+        secreto de hash) responde **503 `RECOVERY_UNAVAILABLE`** con el
+        mismo cuerpo para cualquier correo válido, antes de consultar la
+        cuenta y sin escribir nada.
       requestBody:
         required: true
         content:

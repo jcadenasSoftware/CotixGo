@@ -5,8 +5,9 @@ declare(strict_types=1);
 /**
  * Autenticación F3: registro e inicio de sesión con email + contraseña y
  * recuperación de contraseña por correo (código temporal de un solo uso;
- * solo su hash se persiste — el envío lo hace src/mail.php según el driver
- * configurado). Solo datos sintéticos.
+ * solo su HMAC se persiste — el correo se encola cifrado en mail_queue y
+ * lo entrega el drenaje de src/mail.php fuera del tiempo visible, para que
+ * la demora del SMTP no revele si la cuenta existe). Solo datos sintéticos.
  */
 
 require_once __DIR__ . '/bootstrap.php';
@@ -175,6 +176,12 @@ function handleRecover(): void
             // Código CSPRNG de un solo uso; se guarda solo su HMAC-SHA-256
             // bajo la clave privada del servidor (verificada arriba).
             $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            // Código + correo encolado en UNA transacción: o quedan los dos
+            // o ninguno — nunca un código activo sin su entrega encolada.
+            // El correo viaja cifrado en mail_queue; el transporte NO se
+            // invoca dentro de esta solicitud (la demora del SMTP delataría
+            // que la cuenta existe).
+            $pdo->beginTransaction();
             $pdo->prepare(
                 'INSERT INTO recovery_codes (user_id, code_hash, request_ip, expires_at, created_at)
                  VALUES (?, ?, ?, ?, ?)'
@@ -182,19 +189,43 @@ function handleRecover(): void
                 $userId, recoveryCodeHash($code), $ip,
                 gmdate('Y-m-d H:i:s', time() + $ttl), nowUtc(),
             ]);
-            $codeId = (int) $pdo->lastInsertId();
-            if (!sendRecoveryMail($email, $code, intdiv($ttl, 60))) {
-                // El envío falló: se invalida el código para que no quede
-                // uno activo que nadie recibió. La respuesta sigue siendo
-                // el mismo 200 — un 503 solo para esta dirección revelaría
-                // que la cuenta existe (el fallo se anota en el log).
-                $pdo->prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
-                    ->execute([nowUtc(), $codeId]);
+            if (mailQueueEnqueueRecovery($pdo, $email, $code, (int) $pdo->lastInsertId())) {
+                $pdo->commit();
+            } else {
+                // Sin entrega encolada no puede quedar un código activo.
+                $pdo->rollBack();
             }
         }
     }
-    // Respuesta uniforme: nunca revela si el correo existe ni si se emitió.
-    respond(200, ['status' => 'ok']);
+    // Respuesta uniforme: mismo código y cuerpo para correo registrado,
+    // desconocido, limitado por frecuencia o fallo posterior del transporte
+    // (el drenaje ocurre fuera del tiempo visible del cliente).
+    $body = json_encode(['status' => 'ok'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    if (!headers_sent()) {
+        http_response_code(200);
+        header('Content-Type: application/json');
+        header('Content-Length: ' . strlen($body));
+    }
+    echo $body;
+    // Drenaje post-respuesta: si el SAPI permite cerrar la respuesta al
+    // cliente y seguir (LiteSpeed/FPM), se intenta la entrega aquí mismo
+    // DESPUÉS de responder — el cliente nunca espera al SMTP. Sin esa
+    // capacidad (p. ej. php -S en desarrollo) drena el worker de cron.
+    $drain = null;
+    if (function_exists('fastcgi_finish_request')) {
+        $drain = 'fastcgi_finish_request';
+    } elseif (function_exists('litespeed_finish_request')) {
+        $drain = 'litespeed_finish_request';
+    }
+    if ($drain !== null) {
+        try {
+            $drain();
+            mailDrainQueue();
+        } catch (Throwable $e) {
+            error_log('cotixgo mail drain: ' . $e->getMessage());
+        }
+    }
+    exit;
 }
 
 function handleResetPassword(): void

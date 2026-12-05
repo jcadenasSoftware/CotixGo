@@ -25,6 +25,13 @@ declare(strict_types=1);
  * El entorno lógico es COTIXGO_ENV: solo 'dev' o 'test' habilitan los
  * drivers simulados; cualquier otro valor (o su ausencia) es producción.
  *
+ * El envío es ASÍNCRONO: los endpoints encolan en mail_queue (payload
+ * cifrado AES-256-GCM con clave derivada del pepper) y el transporte corre
+ * fuera del tiempo visible del cliente — tools/mail_worker.php (cron de
+ * hPanel) o el drenaje post-respuesta de /auth/recover cuando el SAPI
+ * permite cerrarla y seguir. Así el tiempo de respuesta no revela si el
+ * correo existe.
+ *
  * Ningún driver registra credenciales ni el cuerpo del correo en logs; los
  * fallos de envío se anotan solo por mensaje, sin datos sensibles.
  */
@@ -137,4 +144,197 @@ function sendRecoveryMail(string $email, string $code, int $ttlMinutes): bool
             . "Válido por $ttlMinutes minutos, de un solo uso.\n"
             . "Si no solicitaste este código, ignora este mensaje."
     );
+}
+
+// ============================ Cola de correo ============================
+// /auth/recover ENCOLA y responde sin esperar al transporte: el envío SMTP
+// sincrónico dentro de la solicitud delataría la existencia de la cuenta
+// por el tiempo de respuesta. El drenaje corre fuera del tiempo visible:
+//   - tools/mail_worker.php por cron de hPanel (hosting compartido: no hay
+//     crontab ni workers permanentes por SSH), o
+//   - tras enviar la respuesta, si el SAPI permite cerrarla y seguir
+//     (litespeed_finish_request / fastcgi_finish_request).
+// El payload viaja CIFRADO (AES-256-GCM, clave derivada del pepper): la
+// cola nunca guarda el código en claro.
+
+/** Clave de cifrado de la cola: derivada del pepper (dominio separado —
+ *  no se reutiliza la clave HMAC como clave de cifrado). */
+function mailQueueKey(): ?string
+{
+    $pepper = getenv('COTIXGO_RECOVERY_PEPPER');
+    return (is_string($pepper) && strlen($pepper) >= 16)
+        ? hash_hmac('sha256', 'cotixgo-mail-queue-v1', $pepper, true)
+        : null;
+}
+
+/** Cifra un payload de cola; null si no hay clave (servicio no disponible). */
+function mailQueueEncrypt(string $plain): ?string
+{
+    $key = mailQueueKey();
+    if ($key === null) {
+        return null;
+    }
+    $iv = random_bytes(12);
+    $tag = '';
+    $ct = openssl_encrypt($plain, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    if ($ct === false) {
+        return null;
+    }
+    return base64_encode($iv) . '.' . base64_encode($tag) . '.' . base64_encode($ct);
+}
+
+/** Descifra un payload de cola; null si falta clave o el tag no verifica. */
+function mailQueueDecrypt(string $blob): ?string
+{
+    $key = mailQueueKey();
+    if ($key === null) {
+        return null;
+    }
+    $parts = explode('.', $blob, 3);
+    if (count($parts) !== 3) {
+        return null;
+    }
+    [$ivB64, $tagB64, $ctB64] = $parts;
+    $iv = base64_decode($ivB64, true);
+    $tag = base64_decode($tagB64, true);
+    $ct = base64_decode($ctB64, true);
+    if ($iv === false || $tag === false || $ct === false) {
+        return null;
+    }
+    $plain = openssl_decrypt($ct, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    return $plain === false ? null : $plain;
+}
+
+/** Encola un correo de recuperación; el código va cifrado en payload. */
+function mailQueueEnqueueRecovery(PDO $pdo, string $email, string $code, int $recoveryCodeId): bool
+{
+    $payload = mailQueueEncrypt($code);
+    if ($payload === null) {
+        return false;
+    }
+    $pdo->prepare(
+        'INSERT INTO mail_queue (kind, email, payload, recovery_code_id, next_retry_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)'
+    )->execute(['recovery', $email, $payload, $recoveryCodeId, nowUtc(), nowUtc()]);
+    return true;
+}
+
+function mailQueueCfg(string $key, int $default): int
+{
+    $v = (int) (getenv('COTIXGO_MAILQ_' . $key) ?: 0);
+    return $v > 0 ? $v : $default;
+}
+
+/**
+ * Drena la cola: procesa hasta N entregas pendientes y vencidas.
+ * Devuelve conteos ['sent','dead','retried','skipped'].
+ *
+ * - GET_LOCK serializa workers (cron + drenaje post-respuesta pueden
+ *   coincidir; solo uno trabaja a la vez).
+ * - Reclamo atómico pending→sending: ningún reintento duplica un correo.
+ * - Un correo de recuperación cuyo código ya se consumió o caducó pasa a
+ *   'dead' sin enviarse (entregarlo sería inútil y confuso).
+ * - Tras COTIXGO_MAILQ_MAX_ATTEMPTS fallos (def. 4, con espera
+ *   COTIXGO_MAILQ_RETRY_SECONDS entre intentos, def. 300 s) el correo
+ *   muere Y el código se invalida: no queda un código activo que nadie
+ *   recibió.
+ */
+function mailDrainQueue(): array
+{
+    $stats = ['sent' => 0, 'dead' => 0, 'retried' => 0, 'skipped' => 0];
+    $pdo = db();
+    if ((int) $pdo->query("SELECT GET_LOCK('cotixgo_mail_worker', 0)")->fetchColumn() !== 1) {
+        $stats['skipped'] = -1; // otro worker activo
+        return $stats;
+    }
+    try {
+        if (mailDriver() === null) {
+            return $stats;
+        }
+        // Reencolar envíos 'sending' abandonados por un worker muerto.
+        $pdo->exec("UPDATE mail_queue SET status = 'pending' WHERE status = 'sending'");
+
+        $maxAttempts = mailQueueCfg('MAX_ATTEMPTS', 4);
+        $retrySecs = mailQueueCfg('RETRY_SECONDS', 300);
+        $batch = mailQueueCfg('BATCH', 25);
+
+        $q = $pdo->prepare("SELECT * FROM mail_queue
+            WHERE status = 'pending' AND next_retry_at <= ? ORDER BY id LIMIT ?");
+        $q->bindValue(1, nowUtc());
+        $q->bindValue(2, $batch, PDO::PARAM_INT);
+        $q->execute();
+        $rows = $q->fetchAll();
+
+        foreach ($rows as $row) {
+            $claim = $pdo->prepare("UPDATE mail_queue SET status = 'sending'
+                WHERE id = ? AND status = 'pending'");
+            $claim->execute([$row['id']]);
+            if ($claim->rowCount() !== 1) {
+                $stats['skipped']++;
+                continue;
+            }
+            $id = (int) $row['id'];
+            $dead = function (?string $err = null, bool $counted = false) use ($pdo, $id, &$stats) {
+                $pdo->prepare("UPDATE mail_queue SET status = 'dead', last_error = COALESCE(?, last_error),
+                    attempts = attempts + ? WHERE id = ?")->execute([$err, $counted ? 1 : 0, $id]);
+                $stats['dead']++;
+            };
+            $retry = function (string $err) use ($pdo, $id, $retrySecs, &$stats) {
+                $pdo->prepare("UPDATE mail_queue SET status = 'pending',
+                    attempts = attempts + 1, last_error = ?, next_retry_at = ?
+                    WHERE id = ?")
+                    ->execute([substr($err, 0, 190),
+                        gmdate('Y-m-d H:i:s', time() + $retrySecs), $id]);
+                $stats['retried']++;
+            };
+
+            $rcId = $row['recovery_code_id'];
+            $rcRow = null;
+            if ($row['kind'] === 'recovery' && $rcId !== null) {
+                $rc = $pdo->prepare('SELECT used_at, expires_at FROM recovery_codes WHERE id = ?');
+                $rc->execute([$rcId]);
+                $rcRow = $rc->fetch() ?: null;
+                // Código consumido o caducado: entregarlo ya no tiene efecto.
+                if ($rcRow === null || $rcRow['used_at'] !== null
+                    || strtotime($rcRow['expires_at'] . ' UTC') <= time()) {
+                    $dead('code consumed or expired');
+                    continue;
+                }
+            }
+            $plain = mailQueueDecrypt((string) $row['payload']);
+            if ($plain === null) {
+                $dead('payload undecryptable');
+                continue;
+            }
+
+            $ttlMin = $rcRow !== null
+                ? max(1, (int) ceil((strtotime($rcRow['expires_at'] . ' UTC') - time()) / 60))
+                : 15;
+            $sent = match ($row['kind']) {
+                'recovery' => sendRecoveryMail((string) $row['email'], $plain, $ttlMin),
+                default => false,
+            };
+            if ($sent) {
+                $pdo->prepare("UPDATE mail_queue SET status = 'sent', sent_at = ? WHERE id = ?")
+                    ->execute([nowUtc(), $id]);
+                $stats['sent']++;
+                continue;
+            }
+            $attempts = (int) $row['attempts'] + 1;
+            if ($attempts >= $maxAttempts) {
+                $dead('send failed, retries exhausted', true);
+                // El código jamás llegó: se invalida para que no quede
+                // activo un código que nadie recibió.
+                if ($row['kind'] === 'recovery' && $rcId !== null) {
+                    $pdo->prepare('UPDATE recovery_codes SET used_at = ?
+                        WHERE id = ? AND used_at IS NULL')->execute([nowUtc(), $rcId]);
+                }
+            } else {
+                $retry('send failed');
+            }
+        }
+    } finally {
+        $pdo->query("SELECT RELEASE_LOCK('cotixgo_mail_worker')");
+    }
+    return $stats;
 }
