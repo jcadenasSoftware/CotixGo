@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,18 +60,20 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -86,15 +89,90 @@ import com.cotixgo.app.core.validateClient
 import com.cotixgo.app.core.isValidCurrencyCode
 import com.cotixgo.app.core.validateOnboarding
 import com.cotixgo.app.data.ClientEntity
+import com.cotixgo.app.data.LogoStore
 import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+// ---------- Barra superior canónica ----------
+
+/** Barra compacta de 52.dp: flecha de regreso opcional + título navy. */
+@Composable
+fun CotixGoTopBar(title: String, onBack: (() -> Unit)? = null) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+                }
+            } else {
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                color = CotixGoNavy,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+    }
+}
+
+/** Chip de origen para versiones en conflicto (presente/ausente en servidor). */
+@Composable
+fun VersionOriginChip(onServer: Boolean) {
+    val (bg, fg, label) = if (onServer) {
+        Triple(CotixGoBlueSoft, CotixGoBlue, "En servidor")
+    } else {
+        Triple(CotixGoAmberSoft, MaterialTheme.colorScheme.tertiary, "Solo en este dispositivo")
+    }
+    Surface(shape = RoundedCornerShape(50), color = bg) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+        )
+    }
+}
+
+/** Bloque tonal con etiqueta: payload/diagnóstico mostrado en conflictos. */
+@Composable
+fun ConflictDataBlock(label: String, text: String) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
 
 // ---------- Onboarding ----------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OnboardingScreen(onComplete: (String, String, String, String?, Boolean) -> Unit) {
+fun OnboardingScreen(onComplete: (String, String, String, String?, Boolean) -> Unit, onHaveAccount: () -> Unit = {}) {
     var userName by remember { mutableStateOf("") }
     var profileName by remember { mutableStateOf("") }
     // Moneda principal elegida una sola vez aquí; se precarga en cada
@@ -114,7 +192,7 @@ fun OnboardingScreen(onComplete: (String, String, String, String?, Boolean) -> U
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("CotixGo") }) },
+        topBar = { CotixGoTopBar("CotixGo") },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -173,6 +251,10 @@ fun OnboardingScreen(onComplete: (String, String, String, String?, Boolean) -> U
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Continuar") }
+                TextButton(
+                    onClick = onHaveAccount,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Ya tengo cuenta — Iniciar sesión") }
             } else {
                 Text("Cuenta y sincronización", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -418,6 +500,7 @@ fun DashboardScreen(
     onSyncAttention: () -> Unit,
     onSettings: () -> Unit,
     onAccount: () -> Unit = {},
+    profileLogoRef: String? = null,
     onOpenConsolidated: (String) -> Unit = {},
     consolidatedMemberCounts: Map<String, Int> = emptyMap(),
 ) {
@@ -433,12 +516,36 @@ fun DashboardScreen(
                             .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Image(
-                            painter = painterResource(R.drawable.cotixgo_logo_horizontal),
-                            contentDescription = "CotixGo",
-                            modifier = Modifier.height(36.dp),
-                            contentScale = ContentScale.Fit,
-                        )
+                        // Logo del perfil vigente; la marca CotixGo cubre la
+                        // ausencia de logo o su descarga pendiente. El decode
+                        // se reintenta mientras el binario siga llegando tras
+                        // el login (syncLogoBinaries lo guarda en LogoStore).
+                        val logoCtx = LocalContext.current
+                        val profileLogo by produceState<ImageBitmap?>(null, profileLogoRef) {
+                            var tries = 0
+                            while (LogoStore.isValidRef(profileLogoRef) && value == null && tries < 40) {
+                                value = withContext(Dispatchers.IO) {
+                                    LogoStore.decode(logoCtx, profileLogoRef)
+                                }?.asImageBitmap()
+                                if (value == null) { tries++; delay(1500) }
+                            }
+                        }
+                        val shownLogo = profileLogo
+                        if (shownLogo != null) {
+                            Image(
+                                bitmap = shownLogo,
+                                contentDescription = "Logo del perfil",
+                                modifier = Modifier.height(36.dp),
+                                contentScale = ContentScale.Fit,
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(R.drawable.cotixgo_logo_horizontal),
+                                contentDescription = "CotixGo",
+                                modifier = Modifier.height(36.dp),
+                                contentScale = ContentScale.Fit,
+                            )
+                        }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = onSettings) {
                             Icon(

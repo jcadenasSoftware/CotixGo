@@ -6,10 +6,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -23,11 +25,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import com.cotixgo.app.R
 import com.cotixgo.app.data.DbMigrationManager
 import com.cotixgo.app.data.security.AppLock
 import kotlinx.coroutines.flow.first
@@ -49,11 +54,22 @@ fun DbBlockedScreen(
         modifier = Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Protección local bloqueada", style = MaterialTheme.typography.headlineSmall)
+        Image(
+            painter = painterResource(R.drawable.cotixgo_logo_horizontal),
+            contentDescription = "CotixGo",
+            modifier = Modifier.height(40.dp),
+            contentScale = ContentScale.Fit,
+        )
+        Text(
+            "Protección local bloqueada",
+            style = MaterialTheme.typography.headlineSmall,
+            color = CotixGoNavy,
+        )
         Text(
             "La migración a la base de datos cifrada no se completó de forma segura " +
                 "($reason). CotixGo no mostrará tus datos hasta resolverlo para no " +
                 "operar sobre una copia sin cifrar.",
+            color = MaterialTheme.colorScheme.onSurface,
         )
         Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("Reintentar") }
         if (!confirming) {
@@ -181,8 +197,21 @@ fun AppLockGate(onUnlocked: () -> Unit) {
         modifier = Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("CotixGo bloqueado", style = MaterialTheme.typography.headlineSmall)
-        status?.let { Text(it, Modifier.padding(top = 8.dp)) }
+        Image(
+            painter = painterResource(R.drawable.cotixgo_logo_horizontal),
+            contentDescription = "CotixGo",
+            modifier = Modifier.height(40.dp),
+            contentScale = ContentScale.Fit,
+        )
+        Text(
+            "CotixGo bloqueado",
+            style = MaterialTheme.typography.headlineSmall,
+            color = CotixGoNavy,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        status?.let {
+            Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.secondary)
+        }
         Button(onClick = { launch() }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
             Text("Desbloquear")
         }

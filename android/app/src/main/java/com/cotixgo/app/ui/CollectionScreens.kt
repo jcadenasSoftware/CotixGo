@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -30,7 +29,6 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -115,28 +113,6 @@ private fun ConfirmedEffectText(
 
 // ---------- Cobros: Cuentas / Pagos / Métodos ----------
 
-/** Franja compacta de 52.dp: flecha + título (mismo patrón que Informes). */
-@Composable
-fun CollectionTopBar(title: String, onBack: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(onClick = onBack) {
-            Text("‹", style = MaterialTheme.typography.headlineSmall)
-        }
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
-}
-
 /** Chip de estado de Pago (misma paleta que el resto de Cobros). */
 @Composable
 private fun PaymentStatusChip(status: PaymentAssignmentStatus, annulled: Boolean) {
@@ -204,6 +180,7 @@ fun CollectionsScreen(
     onNewPayment: () -> Unit,
     onSaveMethod: (CollectionMethodInput, String?) -> Unit,
     onSetMethodArchived: (String, Boolean) -> Unit,
+    onBack: () -> Unit,
 ) {
     var tab by remember { mutableStateOf(0) } // 0 Cuentas, 1 Consolidados, 2 Pagos, 3 Métodos
     var methodDialog by remember { mutableStateOf<CollectionMethodEntity?>(null) }
@@ -245,7 +222,7 @@ fun CollectionsScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Cobros") }) },
+        topBar = { CotixGoTopBar("Cobros", onBack) },
         floatingActionButton = {
             when (tab) {
                 0 -> Button(onClick = onNewAccount) { Text("+ Cuenta") }
@@ -643,12 +620,7 @@ fun CollectionAccountEditorScreen(
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (initial == null) "Nueva cuenta de cobro" else "Editar cuenta") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("‹") } },
-            )
-        },
+        topBar = { CotixGoTopBar(if (initial == null) "Nueva cuenta de cobro" else "Editar cuenta", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
@@ -895,7 +867,7 @@ fun CollectionAccountDetailScreen(
     onBack: () -> Unit,
 ) {
     if (account == null) {
-        Scaffold(topBar = { TopAppBar(title = { Text("Cuenta") }) }) { padding ->
+        Scaffold(topBar = { CotixGoTopBar("Cuenta", onBack) }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text("Cuenta no encontrada.")
             }
@@ -923,7 +895,7 @@ fun CollectionAccountDetailScreen(
     }
 
     Scaffold(
-        topBar = { CollectionTopBar("Cuenta de cobro", onBack) },
+        topBar = { CotixGoTopBar("Cuenta de cobro", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
@@ -1184,12 +1156,7 @@ fun PaymentEditorScreen(
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Nuevo pago") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("‹") } },
-            )
-        },
+        topBar = { CotixGoTopBar("Nuevo pago", onBack) },
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp).verticalScroll(rememberScrollState()),
@@ -1350,7 +1317,7 @@ fun PaymentDetailScreen(
     onBack: () -> Unit,
 ) {
     if (payment == null) {
-        Scaffold(topBar = { TopAppBar(title = { Text("Pago") }) }) { padding ->
+        Scaffold(topBar = { CotixGoTopBar("Pago", onBack) }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text("Pago no encontrado.")
             }
@@ -1530,7 +1497,7 @@ fun PaymentDetailScreen(
     }
 
     Scaffold(
-        topBar = { CollectionTopBar("Pago", onBack) },
+        topBar = { CotixGoTopBar("Pago", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),

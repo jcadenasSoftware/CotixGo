@@ -439,10 +439,16 @@ private fun CotixGoNavHost(
             modifier = Modifier.padding(padding),
         ) {
             composable(Routes.ONBOARDING) {
-                OnboardingScreen { name, profile, currency, logoRef, goToAccount ->
-                    vm.completeOnboarding(name, profile, currency, logoRef)
-                    if (goToAccount) vm.requestPostOnboarding(Routes.ACCOUNT)
-                }
+                OnboardingScreen(
+                    onComplete = { name, profile, currency, logoRef, goToAccount ->
+                        vm.completeOnboarding(name, profile, currency, logoRef)
+                        if (goToAccount) vm.requestPostOnboarding(Routes.ACCOUNT)
+                    },
+                    // Restauración en dispositivo nuevo/vaciado: login directo
+                    // sin crear usuario/perfil ni ops locales (rama
+                    // localUser==null de bindAccount + pull completo).
+                    onHaveAccount = { nav.navigate(Routes.ACCOUNT) },
+                )
             }
             composable(Routes.DASHBOARD) {
                 // Tras onboarding con "vincular cuenta": el grafo se recreó
@@ -481,6 +487,7 @@ private fun CotixGoNavHost(
                     onOpenConsolidated = { nav.navigate(Routes.consolidatedDetail(it)) },
                     consolidatedMemberCounts = activeMemberships.values
                         .groupingBy { it }.eachCount(),
+                    profileLogoRef = profiles.firstOrNull()?.logoRef,
                 )
             }
             composable(Routes.CLIENTS) {
@@ -938,6 +945,7 @@ private fun CotixGoNavHost(
                     onNewPayment = { nav.navigate(Routes.PAYMENT_NEW) },
                     onSaveMethod = { input, id -> vm.saveCollectionMethod(input, id) {} },
                     onSetMethodArchived = { id, archived -> vm.setCollectionMethodArchived(id, archived) },
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable(Routes.CONSOLIDATED_NEW) {
@@ -1232,6 +1240,7 @@ private fun CotixGoNavHost(
                     onOpenPurchase = { nav.navigate(Routes.purchaseDetail(it)) },
                     onSaveMaterial = { input, id -> vm.saveMaterial(input, id) {} },
                     onSaveMovement = { input, done -> vm.saveInventoryMovement(input, done) },
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable(
@@ -1457,6 +1466,7 @@ private fun CotixGoNavHost(
                     currency = user?.mainCurrency ?: "COP",
                     onSave = { input, id -> vm.saveService(input, id) {} },
                     onArchive = { id, archived -> vm.setServiceArchived(id, archived) },
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable(Routes.RETENTIONS) {
@@ -1464,6 +1474,7 @@ private fun CotixGoNavHost(
                     retentions = retentions,
                     onSave = { input, id -> vm.saveRetention(input, id) {} },
                     onArchive = { id, archived -> vm.setRetentionArchived(id, archived) },
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable(Routes.PROFILE) {

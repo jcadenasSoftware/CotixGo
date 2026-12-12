@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.AlertDialog
@@ -30,10 +29,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Switch
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -44,7 +43,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -135,24 +133,7 @@ fun QuotesListScreen(
     }
 
     Scaffold(
-        topBar = {
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "Cotizaciones",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = CotixGoNavy,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        },
+        topBar = { CotixGoTopBar("Cotizaciones") },
         floatingActionButton = { Button(onClick = onNew) { Text("+ Cotización") } },
     ) { padding ->
         Column(
@@ -719,25 +700,7 @@ fun QuoteEditorScreen(
     }
 
     Scaffold(
-        topBar = {
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
-                    }
-                    Text(
-                        if (initial == null) "Nueva cotización" else "Editar cotización",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = CotixGoNavy,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-            }
-        },
+        topBar = { CotixGoTopBar(if (initial == null) "Nueva cotización" else "Editar cotización", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
@@ -793,13 +756,15 @@ fun QuoteEditorScreen(
                 }
             }
             item {
-                OutlinedTextField(
-                    value = title, onValueChange = { title = it },
-                    label = { Text("Título de la cotización *") },
-                    placeholder = { Text("Ej.: Instalación de cámaras") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
+                Surface(shape = QuoteCardShape, color = MaterialTheme.colorScheme.surface) {
+                    OutlinedTextField(
+                        value = title, onValueChange = { title = it },
+                        label = { Text("Título de la cotización *") },
+                        placeholder = { Text("Ej.: Instalación de cámaras") },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        singleLine = true,
+                    )
+                }
             }
             item { QuoteFormSectionTitle("Vigencia y moneda") }
             item {
@@ -818,11 +783,14 @@ fun QuoteEditorScreen(
                 }
             }
             item {
-                OutlinedTextField(
-                    value = validity, onValueChange = { validity = it.filter(Char::isDigit) },
-                    label = { Text("Vigencia (días) *") }, modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
+                Surface(shape = QuoteCardShape, color = MaterialTheme.colorScheme.surface) {
+                    OutlinedTextField(
+                        value = validity, onValueChange = { validity = it.filter(Char::isDigit) },
+                        label = { Text("Vigencia (días) *") },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
             }
             item { QuoteFormSectionTitle("Conceptos") }
             item {
@@ -918,7 +886,11 @@ fun QuoteEditorScreen(
                 }
             }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(shape = QuoteCardShape, color = MaterialTheme.colorScheme.surface) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -966,15 +938,22 @@ fun QuoteEditorScreen(
                             }
                         }) { Text("Calcular bruto") }
                     }
-                    inverseResult?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    inverseResult?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary)
+                    }
+                }
                 }
             }
             item { QuoteFormSectionTitle("Condiciones") }
             item {
-                OutlinedTextField(
-                    value = notes, onValueChange = { notes = it },
-                    label = { Text("Condiciones / observaciones") }, modifier = Modifier.fillMaxWidth(),
-                )
+                Surface(shape = QuoteCardShape, color = MaterialTheme.colorScheme.surface) {
+                    OutlinedTextField(
+                        value = notes, onValueChange = { notes = it },
+                        label = { Text("Condiciones / observaciones") },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                }
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1093,25 +1072,7 @@ fun QuoteDetailScreen(
     }
 
     Scaffold(
-        topBar = {
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
-                    }
-                    Text(
-                        "Cotización",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = CotixGoNavy,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-            }
-        },
+        topBar = { CotixGoTopBar("Cotización", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
@@ -1566,7 +1527,7 @@ fun QuoteVersionScreen(
     onBack: () -> Unit,
 ) {
     Scaffold(
-        topBar = { TopAppBar(title = { Text(snapshot?.let { "${it.provisionalNumber} v${it.version}" } ?: "Versión") }) },
+        topBar = { CotixGoTopBar(snapshot?.let { "${it.provisionalNumber} v${it.version}" } ?: "Versión", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
@@ -1626,6 +1587,7 @@ fun ServicesScreen(
     currency: String,
     onSave: (ServiceInput, String?) -> Unit,
     onArchive: (String, Boolean) -> Unit,
+    onBack: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf<ServiceEntity?>(null) }
     var showDialog by remember { mutableStateOf(false) }
@@ -1638,15 +1600,29 @@ fun ServicesScreen(
         var price by remember { mutableStateOf(dialog?.suggestedPrice ?: "") }
         AlertDialog(
             onDismissRequest = { showDialog = false; dialog = null },
-            title = { Text(if (dialog == null) "Nuevo servicio" else "Editar servicio") },
+            title = {
+                Text(
+                    if (dialog == null) "Nuevo servicio" else "Editar servicio",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CotixGoNavy,
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nombre *") })
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Descripción") })
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it },
+                        label = { Text("Nombre *") }, modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = desc, onValueChange = { desc = it },
+                        label = { Text("Descripción") }, modifier = Modifier.fillMaxWidth(),
+                    )
                     OutlinedTextField(
                         value = price, onValueChange = { price = it }, label = { Text("Precio sugerido") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         supportingText = { Text("En $currency (moneda principal del perfil)") },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             },
@@ -1663,7 +1639,7 @@ fun ServicesScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Catálogo de servicios") }) },
+        topBar = { CotixGoTopBar("Catálogo de servicios", onBack) },
         floatingActionButton = { Button(onClick = { showDialog = true }) { Text("+ Servicio") } },
     ) { padding ->
         Column(
@@ -1696,9 +1672,20 @@ fun ServicesScreen(
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(visible, key = { it.id }) { s ->
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(s.name)
-                            if (s.suggestedPrice.isNotBlank()) Text("Precio sugerido: ${s.suggestedPrice}", style = MaterialTheme.typography.bodySmall)
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(
+                                s.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CotixGoNavy,
+                            )
+                            if (s.suggestedPrice.isNotBlank()) {
+                                Text(
+                                    "Precio sugerido: ${s.suggestedPrice}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { dialog = s; showDialog = true }) { Text("Editar") }
                                 TextButton(onClick = { onArchive(s.id, !s.archived) }) {
@@ -1721,6 +1708,7 @@ fun RetentionsScreen(
     retentions: List<RetentionConfigEntity>,
     onSave: (RetentionInput, String?) -> Unit,
     onArchive: (String, Boolean) -> Unit,
+    onBack: () -> Unit,
 ) {
     var showDialog by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<RetentionConfigEntity?>(null) }
@@ -1738,22 +1726,38 @@ fun RetentionsScreen(
         }
         AlertDialog(
             onDismissRequest = { showDialog = false; dialog = null },
-            title = { Text(if (dialog == null) "Nueva retención" else "Editar retención") },
+            title = {
+                Text(
+                    if (dialog == null) "Nueva retención" else "Editar retención",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CotixGoNavy,
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nombre *") })
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it },
+                        label = { Text("Nombre *") }, modifier = Modifier.fillMaxWidth(),
+                    )
                     OutlinedTextField(
                         value = rate, onValueChange = { rate = it }, label = { Text("Tasa % *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("Aplica a", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Aplica a",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CotixGoNavy,
+                    )
                     ConceptType.entries.forEach { t ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = t in applies,
                                 onCheckedChange = { if (it) applies.add(t) else applies.remove(t) },
                             )
-                            Text(t.name)
+                            Text(t.name, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     Text(
@@ -1779,7 +1783,7 @@ fun RetentionsScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Retenciones") }) },
+        topBar = { CotixGoTopBar("Retenciones", onBack) },
         floatingActionButton = { Button(onClick = { showDialog = true }) { Text("+ Retención") } },
     ) { padding ->
         Column(
@@ -1812,8 +1816,18 @@ fun RetentionsScreen(
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(visible, key = { it.id }) { r ->
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("${r.name} — ${r.ratePercent}% sobre ${r.appliesTo}")
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(
+                                r.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CotixGoNavy,
+                            )
+                            Text(
+                                "${r.ratePercent}% sobre ${r.appliesTo}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { dialog = r; showDialog = true }) { Text("Editar") }
                                 TextButton(onClick = { onArchive(r.id, !r.archived) }) {
@@ -1861,7 +1875,7 @@ fun ProfileScreen(
             ?.also { ref -> logoRef = ref; onSetLogo(ref) }
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Perfil profesional") }) }) { padding ->
+    Scaffold(topBar = { CotixGoTopBar("Perfil profesional", onBack) }) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1932,7 +1946,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     var currency by remember { mutableStateOf(user?.mainCurrency ?: "") }
-    Scaffold(topBar = { TopAppBar(title = { Text("Ajustes") }) }) { padding ->
+    Scaffold(topBar = { CotixGoTopBar("Ajustes", onBack) }) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1971,15 +1985,21 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Bloqueo de interfaz")
+                    Text(
+                        "Bloqueo de interfaz",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CotixGoNavy,
+                    )
                     Text(
                         "Pide biometría o PIN al abrir la app. Es una barrera de " +
                             "interfaz: no es cifrado adicional ni autenticación del " +
                             "almacén, y no afecta a la sincronización en segundo plano.",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
                     )
                 }
-                Checkbox(
+                Switch(
                     checked = appLockEnabled,
                     onCheckedChange = { onToggleAppLock(it) },
                 )

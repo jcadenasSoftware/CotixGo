@@ -28,14 +28,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.window.Dialog
@@ -43,7 +40,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,7 +50,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,7 +64,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -99,32 +93,6 @@ private fun epochDayOrNull(s: String): Long? =
     s.trim().takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it).toEpochDay() }.getOrNull() }
 
 private val JobCardShape = RoundedCornerShape(16.dp)
-
-/** Encabezado compacto de 52.dp: flecha de regreso opcional + título navy. */
-@Composable
-private fun JobTopBar(title: String, onBack: (() -> Unit)? = null) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
-                }
-            } else {
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge,
-                color = CotixGoNavy,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 8.dp),
-            )
-        }
-    }
-}
 
 /** Chip de estado del Trabajo, coherente con los colores del listado. */
 @Composable
@@ -277,7 +245,7 @@ fun JobsListScreen(
         .filter { statusFilter == null || it.status == statusFilter!!.name }
 
     Scaffold(
-        topBar = { JobTopBar("Trabajos") },
+        topBar = { CotixGoTopBar("Trabajos") },
         floatingActionButton = { Button(onClick = onNew) { Text("+ Trabajo") } },
     ) { padding ->
         Column(
@@ -460,7 +428,7 @@ fun JobFormScreen(
     var clientMenu by remember { mutableStateOf(false) }
 
     Scaffold(
-        topBar = { JobTopBar(if (initial == null) "Nuevo trabajo" else "Editar trabajo", onBack) },
+        topBar = { CotixGoTopBar(if (initial == null) "Nuevo trabajo" else "Editar trabajo", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
@@ -559,39 +527,49 @@ fun JobFormScreen(
             }
             item { JobSectionTitle("Fechas") }
             item {
-                OutlinedTextField(
-                    value = startDate, onValueChange = { startDate = it },
-                    label = { Text("Fecha de inicio (AAAA-MM-DD)") },
-                    supportingText = {
-                        Text(epochDayOrNull(startDate)?.let { dashboardDayLabel(it) } ?: "Formato AAAA-MM-DD")
-                    },
-                    modifier = Modifier.fillMaxWidth().testTag("jobStartDate"), singleLine = true,
-                )
-            }
-            item {
-                OutlinedTextField(
-                    value = estimatedDate, onValueChange = { estimatedDate = it },
-                    label = { Text("Fecha estimada (AAAA-MM-DD)") },
-                    supportingText = {
-                        Text(epochDayOrNull(estimatedDate)?.let { dashboardDayLabel(it) } ?: "Formato AAAA-MM-DD")
-                    },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                )
+                Surface(shape = JobCardShape, color = MaterialTheme.colorScheme.surface) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = startDate, onValueChange = { startDate = it },
+                            label = { Text("Fecha de inicio (AAAA-MM-DD)") },
+                            supportingText = {
+                                Text(epochDayOrNull(startDate)?.let { dashboardDayLabel(it) } ?: "Formato AAAA-MM-DD")
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("jobStartDate"), singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = estimatedDate, onValueChange = { estimatedDate = it },
+                            label = { Text("Fecha estimada (AAAA-MM-DD)") },
+                            supportingText = {
+                                Text(epochDayOrNull(estimatedDate)?.let { dashboardDayLabel(it) } ?: "Formato AAAA-MM-DD")
+                            },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        )
+                    }
+                }
             }
             item { JobSectionTitle("Dirección y observaciones") }
             item {
-                OutlinedTextField(
-                    value = address, onValueChange = { address = it },
-                    label = { Text("Dirección de ejecución (obligatoria al programar)") },
-                    modifier = Modifier.fillMaxWidth().testTag("jobAddress"),
-                )
-            }
-            item {
-                OutlinedTextField(
-                    value = notes, onValueChange = { notes = it },
-                    label = { Text("Observaciones") },
-                    modifier = Modifier.fillMaxWidth().testTag("jobNotes"),
-                )
+                Surface(shape = JobCardShape, color = MaterialTheme.colorScheme.surface) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = address, onValueChange = { address = it },
+                            label = { Text("Dirección de ejecución (obligatoria al programar)") },
+                            modifier = Modifier.fillMaxWidth().testTag("jobAddress"),
+                        )
+                        OutlinedTextField(
+                            value = notes, onValueChange = { notes = it },
+                            label = { Text("Observaciones") },
+                            modifier = Modifier.fillMaxWidth().testTag("jobNotes"),
+                        )
+                    }
+                }
             }
             if (initial == null && linkableQuotes.isNotEmpty()) {
                 item { JobSectionTitle("Cotizaciones aprobadas del cliente") }
@@ -940,7 +918,7 @@ fun JobDetailScreen(
     }
 
     Scaffold(
-        topBar = { JobTopBar("Trabajo", onBack) },
+        topBar = { CotixGoTopBar("Trabajo", onBack) },
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),

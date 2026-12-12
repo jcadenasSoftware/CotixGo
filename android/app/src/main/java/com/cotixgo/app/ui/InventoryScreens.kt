@@ -28,7 +28,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -120,6 +119,7 @@ fun InventoryScreen(
     onOpenPurchase: (String) -> Unit,
     onSaveMaterial: (MaterialInput, String?) -> Unit,
     onSaveMovement: (InventoryMovementInput, (String?) -> Unit) -> Unit,
+    onBack: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showArchived by remember { mutableStateOf(false) }
@@ -144,7 +144,7 @@ fun InventoryScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Inventario") }) },
+        topBar = { CotixGoTopBar("Inventario", onBack) },
         floatingActionButton = {
             when (tab) {
                 0 -> Button(onClick = { materialDialog = true }) { Text("+ Material") }
@@ -284,7 +284,7 @@ fun InventoryScreen(
                                         movementIsInbound(MovementType.valueOf(m.movementType))
                                     }.getOrDefault(true)
                                     val qtyColor = if (inbound) {
-                                        androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                                        CotixGoGreen
                                     } else {
                                         MaterialTheme.colorScheme.error
                                     }
@@ -409,7 +409,7 @@ fun MaterialDetailScreen(
         )
     }
     Scaffold(
-        topBar = { TopAppBar(title = { Text(material.name) }) },
+        topBar = { CotixGoTopBar(material.name, onBack) },
         floatingActionButton = {
             if (!material.archived) {
                 Button(onClick = { onNewMovement(material.id) }) { Text("+ Movimiento") }
@@ -673,9 +673,7 @@ fun PurchaseEditorScreen(
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(title = { Text(if (isEdit) "Editar compra" else "Nueva compra") })
-        },
+        topBar = { CotixGoTopBar(if (isEdit) "Editar compra" else "Nueva compra", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
@@ -862,9 +860,7 @@ fun PurchaseDetailScreen(
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(title = { Text(purchase.officialNumber ?: purchase.provisionalNumber) })
-        },
+        topBar = { CotixGoTopBar(purchase.officialNumber ?: purchase.provisionalNumber, onBack) },
     ) { padding ->
         Column(
             modifier = Modifier
