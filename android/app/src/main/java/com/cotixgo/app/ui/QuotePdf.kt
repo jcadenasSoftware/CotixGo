@@ -20,8 +20,9 @@ import java.io.FileOutputStream
 
 /**
  * Vista previa local de una cotización emitida, con jerarquía de propuesta
- * comercial: marca del negocio, identificación del documento y cliente,
- * tabla limpia de conceptos, totales destacados y condiciones al final.
+ * comercial: marca e identidad del emisor en la cabecera, identificación del
+ * documento y cliente, tabla limpia de conceptos, totales destacados y
+ * condiciones al final.
  *
  * Fuente: QuoteSnapshot congelado de la versión emitida (nunca entidades
  * vivas). PdfDocument + PrintManager del sistema, papel Carta (612×792pt).
@@ -32,9 +33,9 @@ import java.io.FileOutputStream
  * reparte por capacidad verdadera de cada página: ninguna línea se pierde
  * ni se duplica y la última página reserva el bloque de totales+condiciones.
  */
-private const val QP_W = 612            // Carta en pt
+private const val QP_W = 612            // Carta en pt (mismo tamaño que Cuenta de cobro)
 private const val QP_H = 792
-private const val QP_MARGIN = 48f
+private const val QP_MARGIN = PDF_MARGIN
 private const val QP_RIGHT = QP_W - QP_MARGIN   // 564
 private const val QP_ROW_H = 13f        // alto por línea envuelta de descripción
 private const val QP_ROW_PAD = 5f       // espacio tras cada concepto
@@ -42,12 +43,6 @@ private const val QP_DESC_W = 300f      // columna de descripción
 private const val QP_QTY_X = 418f       // bordes derechos de columnas
 private const val QP_PRICE_X = 496f
 private const val QP_HEADER_END_CONT = 108f
-
-private val NAVY = Color.rgb(0x0A, 0x16, 0x33)
-private val BLUE = Color.rgb(0x2E, 0x7C, 0xF6)
-private val SLATE = Color.rgb(0x54, 0x61, 0x7E)
-private val HAIR = Color.rgb(0xE3, 0xE8, 0xF0)
-private val BAND = Color.rgb(0xDC, 0xE9, 0xFF)
 
 fun printQuotePdf(context: Context, s: QuoteSnapshot) {
     val pm = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
@@ -98,21 +93,21 @@ fun shareQuotePdf(context: Context, s: QuoteSnapshot): Boolean {
 }
 
 private class Paints {
-    val brand = Paint().apply { color = NAVY; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
-    val docTag = Paint().apply { color = BLUE; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
-    val num = Paint().apply { color = NAVY; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
+    val brand = Paint().apply { color = PDF_NAVY; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
+    val docTag = Paint().apply { color = PDF_BLUE; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
+    val num = Paint().apply { color = PDF_NAVY; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
     // Título de la propuesta — subtítulo prominente, no un campo etiquetado.
-    val propTitle = Paint().apply { color = NAVY; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
-    val head = Paint().apply { color = NAVY; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
-    val label = Paint().apply { color = SLATE; textSize = 9f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
+    val propTitle = Paint().apply { color = PDF_NAVY; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
+    val head = Paint().apply { color = PDF_NAVY; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
+    val label = Paint().apply { color = PDF_SLATE; textSize = 9f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
     val body = Paint().apply { color = Color.rgb(0x1A, 0x22, 0x38); textSize = 10.5f; isAntiAlias = true }
-    val meta = Paint().apply { color = SLATE; textSize = 9.5f; isAntiAlias = true }
-    val small = Paint().apply { color = SLATE; textSize = 9f; isAntiAlias = true }
-    val ruleBold = Paint().apply { color = NAVY; strokeWidth = 1.5f }
-    val ruleThin = Paint().apply { color = SLATE; strokeWidth = 0.6f }
-    val ruleHair = Paint().apply { color = HAIR; strokeWidth = 0.4f }
-    val band = Paint().apply { color = BAND }
-    val neto = Paint().apply { color = NAVY; textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
+    val meta = Paint().apply { color = PDF_SLATE; textSize = 9.5f; isAntiAlias = true }
+    val small = Paint().apply { color = PDF_SLATE; textSize = 9f; isAntiAlias = true }
+    val ruleBold = Paint().apply { color = PDF_NAVY; strokeWidth = 1.5f }
+    val ruleThin = Paint().apply { color = PDF_SLATE; strokeWidth = 0.6f }
+    val ruleHair = Paint().apply { color = PDF_HAIR; strokeWidth = 0.4f }
+    val band = Paint().apply { color = PDF_BAND }
+    val neto = Paint().apply { color = PDF_NAVY; textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
 }
 
 /** Envuelve por medida real del Paint; corta palabras largas con breakText. */
@@ -141,6 +136,7 @@ private class Plan(
     val pages: List<List<Chunk>>,
     val descLines: List<List<String>>,
     val titleLines: List<String>,
+    val issuerLines: List<String>,
     val footerH: Float,
 )
 
@@ -151,19 +147,28 @@ private fun plan(s: QuoteSnapshot, p: Paints, hasLogo: Boolean): Plan {
         .filter { it.isNotBlank() }
     val contactLines = contactParts.joinToString("  ·  ")
         .let { if (it.isBlank()) emptyList() else wrapMeasured(it, p.meta, QP_RIGHT - QP_MARGIN - 62f) }
+    // Bloque del emisor en la cabecera (como en la hoja CONFIGURACION de la
+    // referencia): descripción del perfil + información comercial, envueltas.
+    val issuerLines = buildList {
+        if (s.profile.description.isNotBlank()) {
+            addAll(wrapMeasured(s.profile.description, p.meta, QP_RIGHT - QP_MARGIN))
+        }
+        if (!s.profile.commercialInfo.isNullOrBlank()) {
+            addAll(wrapMeasured(s.profile.commercialInfo, p.small, QP_RIGHT - QP_MARGIN))
+        }
+    }
+    val issuerH = if (issuerLines.isEmpty()) 0f else 4f + issuerLines.size * 11.5f
     // Debe coincidir con la cabecera dibujada en drawPage (pág. 1):
     // 133f base + contacto + título (6+18línea+10) + sección + cabecera de
     // tabla; con logo la fila de marca ocupa 44f en vez de 22f (+22).
     val headerEndP1 = (if (contactLines.isEmpty()) 135f else 133f + contactLines.size * 12f) +
-        titleLines.size * 18f + 48f + (if (hasLogo) 22f else 0f)
+        titleLines.size * 18f + 48f + (if (hasLogo) 22f else 0f) + issuerH
 
-    // Pie del último bloque: totales + condiciones + información comercial.
+    // Pie del último bloque: totales + condiciones. La información comercial
+    // vive en la cabecera del emisor, no aquí.
     var footerH = 14f + (1 + s.retentions.size) * 14f + 30f
     if (s.notes.isNotBlank()) {
         footerH += 16f + wrapMeasured(s.notes, p.small, QP_RIGHT - QP_MARGIN).size * 11.5f
-    }
-    if (!s.profile.commercialInfo.isNullOrBlank()) {
-        footerH += 10f + wrapMeasured(s.profile.commercialInfo, p.small, QP_RIGHT - QP_MARGIN).size * 11.5f
     }
 
     // Unidad de reparto: (índice de concepto, índice de línea envuelta).
@@ -212,7 +217,10 @@ private fun plan(s: QuoteSnapshot, p: Paints, hasLogo: Boolean): Plan {
         pageIndex++
         if (pageIndex > 100) break // salvaguarda
     }
-    return Plan(pages, descLines, titleLines, footerH)
+    // Sin líneas el bucle no corre: aun así se emite la página de cabecera
+    // y pie para que el documento nunca salga con 0 páginas.
+    if (pages.isEmpty()) pages.add(emptyList())
+    return Plan(pages, descLines, titleLines, issuerLines, footerH)
 }
 
 internal class QuotePdfAdapter(
@@ -292,15 +300,13 @@ internal class QuotePdfAdapter(
         val p = paints
         var y = QP_MARGIN
         if (pageIndex == 0) {
-            // Cabecera de propuesta: marca, tipo y número del documento.
+            // Cabecera de propuesta: marca, identidad del emisor, tipo y
+            // número del documento (referencia comercial del cotizador).
             val logo = logoBitmap
             if (logo != null) {
                 // Logo del snapshot — caja 150×34f manteniendo proporción;
                 // el nombre comercial queda junto a la imagen.
-                val scale = minOf(150f / logo.width, 34f / logo.height)
-                val dw = logo.width * scale; val dh = logo.height * scale
-                c.drawBitmap(logo, null,
-                    android.graphics.RectF(QP_MARGIN, y - 30f, QP_MARGIN + dw, y - 30f + dh), null)
+                val dw = pdfDrawLogo(c, logo, QP_MARGIN, y - 30f, 150f, 34f)
                 c.drawText(s.profile.businessName, QP_MARGIN + dw + 10f, y + 4f, p.brand)
                 drawRight(c, p.docTag, "COTIZACIÓN", QP_RIGHT, y + 2f)
                 y += 44f
@@ -311,6 +317,13 @@ internal class QuotePdfAdapter(
             }
             drawRight(c, p.num, s.provisionalNumber, QP_RIGHT, y)
             y += 14f
+            // Identidad del emisor: descripción del perfil e información
+            // comercial (NIT, teléfonos, web…), en cabecera como en el
+            // bloque de empresa de la referencia — ya no al pie.
+            if (plan.issuerLines.isNotEmpty()) {
+                plan.issuerLines.forEach { c.drawText(it, QP_MARGIN, y, p.small); y += 11.5f }
+                y += 4f
+            }
             c.drawLine(QP_MARGIN, y, QP_RIGHT, y, p.ruleBold)
             y += 20f
             val vence = "Vence: ${s.expiryDate} (${s.validityDays} días)"
@@ -318,8 +331,13 @@ internal class QuotePdfAdapter(
             c.drawText(vence, QP_MARGIN + 170f, y, p.meta)
             drawRight(c, p.meta, s.currency, QP_RIGHT, y)
             y += 15f
-            c.drawText("Cliente:", QP_MARGIN, y, p.meta)
+            c.drawText("CLIENTE", QP_MARGIN, y, p.label)
             c.drawText(s.client.name, QP_MARGIN + 62f, y, p.head)
+            val typeLabel = if (s.client.type == "EMPRESA") "Empresa" else "Persona"
+            c.drawText(
+                "· $typeLabel",
+                QP_MARGIN + 62f + p.head.measureText(s.client.name) + 6f, y, p.meta,
+            )
             y += 14f
             val contact = listOf(s.client.phone, s.client.email, s.client.address)
                 .filter { it.isNotBlank() }.joinToString("  ·  ")
@@ -390,12 +408,6 @@ internal class QuotePdfAdapter(
                     c.drawText(it, QP_MARGIN, fy, p.small); fy += 11.5f
                 }
                 fy += 4f
-            }
-            if (!s.profile.commercialInfo.isNullOrBlank()) {
-                c.drawText("INFORMACIÓN COMERCIAL", QP_MARGIN, fy, p.label); fy += 12f
-                wrapMeasured(s.profile.commercialInfo, p.small, QP_RIGHT - QP_MARGIN).forEach {
-                    c.drawText(it, QP_MARGIN, fy, p.small); fy += 11.5f
-                }
             }
         }
     }
