@@ -22,7 +22,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -91,12 +90,7 @@ fun ConsolidatedEditorScreen(
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (initial == null) "Nuevo consolidado" else "Editar consolidado") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("‹") } },
-            )
-        },
+        topBar = { CotixGoTopBar(if (initial == null) "Nuevo consolidado" else "Editar consolidado", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
@@ -231,7 +225,7 @@ fun ConsolidatedDetailScreen(
     onBack: () -> Unit,
 ) {
     if (consolidated == null) {
-        Scaffold(topBar = { TopAppBar(title = { Text("Consolidado") }) }) { padding ->
+        Scaffold(topBar = { CotixGoTopBar("Consolidado", onBack) }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text("Consolidado no encontrado.")
             }
@@ -296,7 +290,7 @@ fun ConsolidatedDetailScreen(
     }
 
     Scaffold(
-        topBar = { CollectionTopBar("Consolidado", onBack) },
+        topBar = { CotixGoTopBar("Consolidado", onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),

@@ -4,6 +4,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,7 +34,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cotixgo.app.R
@@ -88,6 +90,7 @@ fun AccountScreen(
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
+    var showPass by remember { mutableStateOf(false) }
     var newEmail by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
@@ -135,7 +138,7 @@ fun AccountScreen(
                     }
                 }
             } else {
-                TopAppBar(title = { Text("Cuenta y sincronización") })
+                CotixGoTopBar("Cuenta y sincronización", onBack)
             }
         },
     ) { padding ->
@@ -201,7 +204,26 @@ fun AccountScreen(
                             OutlinedTextField(
                                 value = pass, onValueChange = { pass = it },
                                 label = { Text("Contraseña") },
-                                visualTransformation = PasswordVisualTransformation(),
+                                visualTransformation = if (showPass) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showPass = !showPass }) {
+                                        Icon(
+                                            painter = painterResource(
+                                                if (showPass) R.drawable.ic_visibility_off
+                                                else R.drawable.ic_visibility
+                                            ),
+                                            contentDescription = if (showPass) {
+                                                "Ocultar contraseña"
+                                            } else {
+                                                "Mostrar contraseña"
+                                            },
+                                        )
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Password,
@@ -382,7 +404,7 @@ fun AccountScreen(
 
 // ---------- Conflictos y operaciones pausadas ----------
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ConflictsScreen(
     conflicts: List<SyncConflictEntity>,
@@ -508,7 +530,7 @@ fun ConflictsScreen(
             },
         )
     }
-    Scaffold(topBar = { TopAppBar(title = { Text("Sincronización: atención requerida") }) }) { padding ->
+    Scaffold(topBar = { CotixGoTopBar("Sincronización: atención requerida", onBack) }) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -516,8 +538,14 @@ fun ConflictsScreen(
             items(versionConflictQuotes) { (quoteId, number) ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Cotización $number", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Cotización $number",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CotixGoNavy,
+                        )
                         Text("Versiones concurrentes conservadas. Elige la versión a conservar; se creará una versión nueva de resolución.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.secondary)
                         Button(onClick = { onResolveVersions(quoteId) }) { Text("Resolver versiones") }
                     }
@@ -526,8 +554,14 @@ fun ConflictsScreen(
             items(versionConflictReports) { (reportId, number) ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Informe $number", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Informe $number",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CotixGoNavy,
+                        )
                         Text("Versiones concurrentes conservadas. Elige la versión a conservar; se creará una versión nueva de resolución.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.secondary)
                         Button(onClick = { onResolveReportVersions(reportId) }) { Text("Resolver versiones") }
                     }
@@ -536,13 +570,17 @@ fun ConflictsScreen(
             items(conflicts) { c ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${c.entityType} ${c.entityId.take(8)}…", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${c.entityType} ${c.entityId.take(8)}…",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CotixGoNavy,
+                        )
                         Text("El servidor tiene una copia distinta (v${c.remoteServerVersion}). Ambas copias están conservadas.",
-                            color = MaterialTheme.colorScheme.secondary)
-                        Text("Remota: ${c.remoteJson.take(300)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.tertiary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            color = MaterialTheme.colorScheme.secondary)
+                        ConflictDataBlock("Copia remota", c.remoteJson.take(300))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { onKeepLocal(c.id) }) { Text("Conservar local") }
                             OutlinedButton(onClick = { onKeepRemote(c.id) }) { Text("Conservar remota") }
                         }
@@ -555,8 +593,12 @@ fun ConflictsScreen(
                 ) { value = detailOf(op) }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${op.entityType} · ${detail?.label ?: op.entityId.take(8)}",
-                            style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${op.entityType} · ${detail?.label ?: op.entityId.take(8)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CotixGoNavy,
+                        )
                         Text(
                             when (op.resultCode) {
                                 "INTERNAL_ERROR" ->
@@ -582,11 +624,10 @@ fun ConflictsScreen(
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         op.resultJson?.let {
-                            Text(it.take(300), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary)
+                            ConflictDataBlock("Detalle del servidor", it.take(300))
                         }
                         detail?.let { d ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (d.canReissue || op.resultCode == "INTERNAL_ERROR") {
                                     OutlinedButton(onClick = { onRetry(op.opId) }) {
                                         Text(if (op.resultCode == "INTERNAL_ERROR") "Reintentar ahora" else "Reintentar")
@@ -645,23 +686,41 @@ fun ResolveVersionsScreen(
             .thenByDescending { it.createdAt },
     )
     val duplicatedNumbers = versions.groupingBy { it.version }.eachCount().filter { it.value > 1 }.keys
-    Scaffold(topBar = { TopAppBar(title = { Text("Resolver versiones · $quoteNumber") }) }) { padding ->
+    Scaffold(topBar = { CotixGoTopBar("Resolver versiones · $quoteNumber", onBack) }) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                Text(
+                    "Elige la versión que se conservará; se creará una versión nueva de resolución.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
             items(ordered) { v ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Versión ${v.version}" +
-                                (if (v.version in duplicatedNumbers && v.serverOrder != null)
-                                    " · orden servidor ${v.serverOrder}" else ""),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(v.snapshotJson.take(200), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary)
-                        Button(onClick = { onPick(v.id) }) { Text("Conservar esta versión") }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Versión ${v.version}" +
+                                    (if (v.version in duplicatedNumbers && v.serverOrder != null)
+                                        " · orden servidor ${v.serverOrder}" else ""),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CotixGoNavy,
+                                modifier = Modifier.weight(1f),
+                            )
+                            VersionOriginChip(onServer = v.serverOrder != null)
+                        }
+                        ConflictDataBlock("Contenido de la versión", v.snapshotJson.take(300))
+                        Button(
+                            onClick = { onPick(v.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Conservar esta versión") }
                     }
                 }
             }
