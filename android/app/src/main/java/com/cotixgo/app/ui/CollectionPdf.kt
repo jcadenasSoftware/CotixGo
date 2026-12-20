@@ -103,8 +103,6 @@ private const val CP_MARGIN = 48f
 private const val CP_RIGHT = CP_PAGE_W - CP_MARGIN          // 564
 private const val CP_LINE_H = 16f
 private const val CP_BLOCK = 34f            // concepto: desc(14) + detalle(20)
-private const val CP_TOP_FIRST = 196f       // fin de cabecera pág. 1
-private const val CP_TOP_FIRST_LOGO = 218f  // con bloque de logo (+22)
 private const val CP_TOP_CONT = 96f
 private const val CP_LIMIT = CP_PAGE_H - CP_MARGIN - 36f    // 708
 private const val CP_FOOTER_TOP = CP_PAGE_H - CP_MARGIN - 158f // 586
@@ -126,7 +124,7 @@ private class CPaints {
 private fun drawRight(c: Canvas, p: Paint, text: String, right: Float, y: Float) =
     c.drawText(text, right - p.measureText(text), y, p)
 
-private class CollectionPdfAdapter(
+internal class CollectionPdfAdapter(
     private val s: CollectionPdfDoc,
     private val appCtx: Context,
 ) : PrintDocumentAdapter() {
@@ -135,10 +133,17 @@ private class CollectionPdfAdapter(
     private val logoBitmap by lazy {
         s.profile.logoRef?.let { LogoStore.decode(appCtx, it) }
     }
-    private val topFirst get() =
-        if (logoBitmap != null) CP_TOP_FIRST_LOGO else CP_TOP_FIRST
+    private val client by lazy {
+        PdfClientHeader(
+            s.client, CP_MARGIN + 62f, CP_RIGHT,
+            CP_MARGIN + (if (logoBitmap != null) 44f else 22f) + 14f + 20f + 15f,
+            CP_LIMIT - CP_BLOCK - 51f,
+            paints.head, paints.meta, listOf(s.client.pdfDocumentLabel),
+        )
+    }
+    private val topFirst get() = client.endY + 51f // 8 + 14 + 8 + 21 pt to first row
     private val splits by lazy {
-        pdfPageSplits(
+        List(client.lastIndex) { 0 } + pdfPageSplits(
             s.items.size, CP_BLOCK,
             topFirst = topFirst, topCont = CP_TOP_CONT,
             limit = CP_LIMIT, footerTop = CP_FOOTER_TOP,
@@ -168,6 +173,18 @@ private class CollectionPdfAdapter(
             callback.onWriteCancelled(); return
         }
         val doc = PdfDocument()
+        try {
+            renderTo(doc)
+            doc.writeTo(FileOutputStream(destination.fileDescriptor))
+            callback.onWriteFinished(pages)
+        } catch (e: Exception) {
+            callback.onWriteFailed(e.message)
+        } finally {
+            doc.close()
+        }
+    }
+
+    internal fun renderTo(doc: PdfDocument) {
         var remaining = s.items.toList()
         splits.forEachIndexed { pageIndex, take ->
             val page = doc.startPage(
@@ -177,14 +194,6 @@ private class CollectionPdfAdapter(
                 isLast = pageIndex == splits.lastIndex)
             remaining = remaining.drop(take)
             doc.finishPage(page)
-        }
-        try {
-            doc.writeTo(FileOutputStream(destination.fileDescriptor))
-            callback.onWriteFinished(pages)
-        } catch (e: Exception) {
-            callback.onWriteFailed(e.message)
-        } finally {
-            doc.close()
         }
     }
 
@@ -217,15 +226,11 @@ private class CollectionPdfAdapter(
             c.drawText("Emitida: ${s.issueDate}", CP_MARGIN, y, p.meta)
             c.drawText(vence, CP_MARGIN + 170f, y, p.meta)
             drawRight(c, p.meta, "${s.currency} · ${s.status}", CP_RIGHT, y)
-            y += 15f
-            c.drawText("Cliente:", CP_MARGIN, y, p.meta)
-            c.drawText(s.client.name, CP_MARGIN + 62f, y, p.head)
-            y += 14f
-            val contact = listOf(s.client.phone, s.client.email, s.client.address)
-                .filter { it.isNotBlank() }.joinToString("  ·  ")
-            if (contact.isNotBlank()) {
-                c.drawText(contact, CP_MARGIN + 62f, y, p.meta); y += 12f
-            }
+        }
+        if (pageIndex <= client.lastIndex) {
+            client.draw(c, pageIndex, "Cliente:", p.meta)
+            if (pageIndex < client.lastIndex) return
+            y = client.endY
             y += 8f
             c.drawText("Conceptos", CP_MARGIN, y, p.head); y += 14f
             c.drawText("CONCEPTO", CP_MARGIN, y, p.small)
@@ -235,7 +240,7 @@ private class CollectionPdfAdapter(
             // El draw debe empezar exactamente donde el planificador dice —
             // empezar antes permite una fila que el plan ya asignó pero que
             // después se corta en silencio (p. ej. A16 perdida).
-            if (y < topFirst) y = topFirst
+            y = topFirst
         } else {
             c.drawText(s.profile.businessName, CP_MARGIN, y, p.meta)
             drawRight(c, p.meta, "CUENTA DE COBRO ${s.number}", CP_RIGHT, y)
@@ -246,10 +251,8 @@ private class CollectionPdfAdapter(
             y += 4f
             if (y < CP_TOP_CONT) y = CP_TOP_CONT
         }
-        // Líneas — solo las asignadas a esta página y si caben enteras.
-        val limit = if (isLast) CP_FOOTER_TOP - CP_BLOCK else CP_LIMIT
+        // Líneas — solo las asignadas a esta página por el planificador.
         for (l in remaining.take(take)) {
-            if (y + CP_BLOCK > limit) break
             c.drawText(l.description, CP_MARGIN, y, p.body)
             drawRight(c, p.body, l.lineTotal, CP_RIGHT, y)
             y += CP_LINE_H - 2f

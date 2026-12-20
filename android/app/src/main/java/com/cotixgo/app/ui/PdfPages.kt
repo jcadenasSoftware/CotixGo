@@ -2,7 +2,9 @@ package com.cotixgo.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.RectF
+import com.cotixgo.app.data.ClientSnapshot
 
 /**
  * Geometría A4 y paginación de conceptos compartida por las vistas previas
@@ -49,11 +51,91 @@ internal const val PDF_LINES_TOP_CONT = 64f
 internal const val PDF_LINES_LIMIT = PDF_PAGE_H - PDF_MARGIN - 40f   // 754f
 internal const val PDF_FOOTER_TOP = PDF_PAGE_H - PDF_MARGIN - 130f   // 664f
 
-internal fun pdfLinesTop(pageIndex: Int): Float =
-    if (pageIndex == 0) PDF_LINES_TOP_FIRST else PDF_LINES_TOP_CONT
+/** Envuelve por medida real del Paint; corta palabras largas con breakText. */
+internal fun wrapMeasured(text: String, paint: Paint, width: Float): List<String> {
+    val out = mutableListOf<String>()
+    for (raw in text.split('\n')) {
+        var rest = raw.trim()
+        while (rest.isNotEmpty()) {
+            if (paint.measureText(rest) <= width) { out += rest; break }
+            var take = paint.breakText(rest, true, width, null)
+            val space = rest.take(take).lastIndexOf(' ')
+            if (space > 0) take = space
+            if (take <= 0) take = 1
+            out += rest.take(take).trimEnd()
+            rest = rest.drop(take).trimStart()
+        }
+        if (raw.isBlank()) out += ""
+    }
+    return out.ifEmpty { listOf("") }
+}
 
-internal fun pdfLinesLimit(isLast: Boolean): Float =
-    if (isLast) PDF_FOOTER_TOP - PDF_LINE_BLOCK else PDF_LINES_LIMIT
+internal val ClientSnapshot.pdfDocumentLabel: String
+    get() = listOf(docType, docNumber).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+
+internal class PdfClientHeader(
+    client: ClientSnapshot, private val x: Float, right: Float,
+    firstY: Float, bottom: Float, private val namePaint: Paint, private val metaPaint: Paint,
+    details: List<String>, contacts: Boolean = true, lineHeight: Float = 14f,
+) {
+    private data class Line(val text: String, val paint: Paint, val height: Float, val suffix: String = "")
+    private val pages = mutableListOf<MutableList<Line>>()
+    private val starts = mutableListOf(firstY)
+    val lastIndex get() = pages.lastIndex
+    val endY: Float
+
+    init {
+        val width = right - x - 1f
+        val names = wrapMeasured(client.name, namePaint, width).filter { it.isNotBlank() }.ifEmpty { listOf("") }
+        val fields = details.filter { it.isNotBlank() }
+        val suffix = fields.joinToString("  ·  ").let { if (it.isEmpty()) "" else "· $it" }
+        val inline = suffix.isNotEmpty() && '\n' !in suffix &&
+            namePaint.measureText(names.last()) + 6f + metaPaint.measureText(suffix) <= width
+        var y = firstY
+        pages.add(mutableListOf())
+        fun add(line: Line) {
+            if (y + line.height > bottom) {
+                y = PDF_MARGIN + 12f
+                starts.add(y)
+                pages.add(mutableListOf())
+            }
+            pages.last().add(line)
+            y += line.height
+        }
+        names.forEachIndexed { index, name ->
+            add(Line(name, namePaint, lineHeight, if (inline && index == names.lastIndex) suffix else ""))
+        }
+        // Conserva cada campo intacto cuando cabe; los separadores solo unen valores en la misma línea.
+        fun group(values: List<String>, height: Float) {
+            var current = ""
+            for (value in values.map { it.trim() }.filter { it.isNotEmpty() }) {
+                val joined = if (current.isEmpty()) value else "$current  ·  $value"
+                if ('\n' !in joined && metaPaint.measureText(joined) <= width) {
+                    current = joined
+                } else {
+                    if (current.isNotEmpty()) add(Line(current, metaPaint, height))
+                    val parts = wrapMeasured(value, metaPaint, width).filter { it.isNotBlank() }
+                    parts.dropLast(1).forEach { add(Line(it, metaPaint, height)) }
+                    current = parts.lastOrNull().orEmpty()
+                }
+            }
+            if (current.isNotEmpty()) add(Line(current, metaPaint, height))
+        }
+        if (!inline) group(fields, lineHeight)
+        if (contacts) group(listOf(client.phone, client.email, client.address), 12f)
+        endY = y
+    }
+
+    fun draw(canvas: Canvas, page: Int, label: String, labelPaint: Paint) {
+        var y = starts[page]
+        if (pages[page].isNotEmpty()) canvas.drawText(label, PDF_MARGIN, y, labelPaint)
+        for (row in pages[page]) {
+            canvas.drawText(row.text, x, y, row.paint)
+            if (row.suffix.isNotEmpty()) canvas.drawText(row.suffix, x + namePaint.measureText(row.text) + 6f, y, metaPaint)
+            y += row.height
+        }
+    }
+}
 
 /**
  * Filas que caben en la página: límite distinto si el pie ocupa abajo.
@@ -66,7 +148,7 @@ internal fun pdfLineCapacity(
     limit: Float = PDF_LINES_LIMIT, footerTop: Float = PDF_FOOTER_TOP,
 ): Int {
     var y = if (pageIndex == 0) topFirst else topCont
-    val lim = if (isLast) footerTop - PDF_LINE_BLOCK else limit
+    val lim = if (isLast) footerTop - maxOf(PDF_LINE_BLOCK, rowH) else limit
     var n = 0
     while (y + rowH <= lim) { y += rowH; n++ }
     return n

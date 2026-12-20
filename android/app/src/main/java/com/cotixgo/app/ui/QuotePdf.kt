@@ -110,25 +110,6 @@ private class Paints {
     val neto = Paint().apply { color = PDF_NAVY; textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
 }
 
-/** Envuelve por medida real del Paint; corta palabras largas con breakText. */
-private fun wrapMeasured(text: String, paint: Paint, width: Float): List<String> {
-    val out = mutableListOf<String>()
-    for (raw in text.split('\n')) {
-        var rest = raw.trim()
-        while (rest.isNotEmpty()) {
-            if (paint.measureText(rest) <= width) { out += rest; break }
-            var take = paint.breakText(rest, true, width, null)
-            val space = rest.take(take).lastIndexOf(' ')
-            if (space > 0) take = space
-            if (take <= 0) take = 1
-            out += rest.take(take).trimEnd()
-            rest = rest.drop(take).trimStart()
-        }
-        if (raw.isBlank()) out += ""
-    }
-    return out.ifEmpty { listOf("") }
-}
-
 /** Tramo de descripción de un concepto dibujado en una página concreta. */
 private class Chunk(val lineIndex: Int, val from: Int, val to: Int)
 
@@ -138,17 +119,13 @@ private class Plan(
     val titleLines: List<String>,
     val issuerLines: List<String>,
     val footerH: Float,
+    val client: PdfClientHeader,
 )
 
 private fun plan(s: QuoteSnapshot, p: Paints, hasLogo: Boolean): Plan {
     val descLines = s.lines.map { wrapMeasured(it.description, p.body, QP_DESC_W) }
     val titleLines = wrapMeasured(s.title.ifBlank { "—" }, p.propTitle, QP_RIGHT - QP_MARGIN)
-    val contactParts = listOf(s.client.phone, s.client.email, s.client.address)
-        .filter { it.isNotBlank() }
-    val contactLines = contactParts.joinToString("  ·  ")
-        .let { if (it.isBlank()) emptyList() else wrapMeasured(it, p.meta, QP_RIGHT - QP_MARGIN - 62f) }
-    // Bloque del emisor en la cabecera (como en la hoja CONFIGURACION de la
-    // referencia): descripción del perfil + información comercial, envueltas.
+    // Bloque del emisor en la cabecera: descripción del perfil + información comercial.
     val issuerLines = buildList {
         if (s.profile.description.isNotBlank()) {
             addAll(wrapMeasured(s.profile.description, p.meta, QP_RIGHT - QP_MARGIN))
@@ -158,14 +135,17 @@ private fun plan(s: QuoteSnapshot, p: Paints, hasLogo: Boolean): Plan {
         }
     }
     val issuerH = if (issuerLines.isEmpty()) 0f else 4f + issuerLines.size * 11.5f
-    // Debe coincidir con la cabecera dibujada en drawPage (pág. 1):
-    // 133f base + contacto + título (6+18línea+10) + sección + cabecera de
-    // tabla; con logo la fila de marca ocupa 44f en vez de 22f (+22).
-    val headerEndP1 = (if (contactLines.isEmpty()) 135f else 133f + contactLines.size * 12f) +
-        titleLines.size * 18f + 48f + (if (hasLogo) 22f else 0f) + issuerH
+    val afterClient = 6f + titleLines.size * 18f + 10f + 10f + 7f + QP_ROW_H + 2f
+    val type = if (s.client.type == "EMPRESA") "Empresa" else "Persona"
+    val client = PdfClientHeader(
+        s.client, QP_MARGIN + 62f, QP_RIGHT,
+        QP_MARGIN + (if (hasLogo) 44f else 22f) + 14f + issuerH + 20f + 15f,
+        QP_H - QP_MARGIN - afterClient - QP_ROW_H - 14f,
+        p.head, p.meta, listOf(type, s.client.pdfDocumentLabel),
+    )
+    val headerEndP1 = client.endY + afterClient
 
-    // Pie del último bloque: totales + condiciones. La información comercial
-    // vive en la cabecera del emisor, no aquí.
+    // Pie del último bloque: totales + condiciones.
     var footerH = 14f + (1 + s.retentions.size) * 14f + 30f
     if (s.notes.isNotBlank()) {
         footerH += 16f + wrapMeasured(s.notes, p.small, QP_RIGHT - QP_MARGIN).size * 11.5f
@@ -177,21 +157,22 @@ private fun plan(s: QuoteSnapshot, p: Paints, hasLogo: Boolean): Plan {
     }
     val pages = mutableListOf<List<Chunk>>()
     var pageIndex = 0
+    val lastLimit = QP_H - QP_MARGIN - footerH - 8f
+    val fullLimit = QP_H - QP_MARGIN - 14f
     while (pending.isNotEmpty()) {
         val startY = if (pageIndex == 0) headerEndP1 else QP_HEADER_END_CONT
-        val lastLimit = QP_H - QP_MARGIN - footerH - 8f
-        val fullLimit = QP_H - QP_MARGIN - 14f
         var remH = 0f
         pending.forEach { (li, j) ->
             remH += QP_ROW_H
             if (j == descLines[li].lastIndex) remH += QP_ROW_PAD
         }
-        // Si el resto cabe en la página, el pie siempre se reserva: cuando
-        // cupiera sin pie pero no con él, se empujan filas a una página más
-        // en vez de solapar el pie sobre el contenido.
-        val limit = if (remH <= fullLimit - startY) lastLimit else fullLimit
+        // Solo se reserva el pie cuando al menos una fila puede quedar con él;
+        // si no, esta página usa todo el alto y el pie pasa a una página aparte.
+        val reserveFooter = remH <= fullLimit - startY && startY + QP_ROW_H <= lastLimit
+        val limit = if (reserveFooter) lastLimit else fullLimit
 
         var y = startY
+        var trailingPad = 0f
         val chunks = mutableListOf<Chunk>()
         while (pending.isNotEmpty()) {
             val li = pending.first().first
@@ -202,25 +183,34 @@ private fun plan(s: QuoteSnapshot, p: Paints, hasLogo: Boolean): Plan {
             while (take < k && cy + QP_ROW_H <= limit) { cy += QP_ROW_H; take++ }
             if (take == 0) break
             val endsHere = j0 + take == descLines[li].size
-            if (endsHere && cy + QP_ROW_PAD <= limit) cy += QP_ROW_PAD
+            if (endsHere) {
+                cy += QP_ROW_PAD
+                trailingPad = QP_ROW_PAD
+            } else {
+                trailingPad = 0f
+            }
             chunks += Chunk(li, j0, j0 + take)
             repeat(take) { pending.removeFirst() }
             y = cy
             if (!endsHere) break // página llena a mitad de concepto
         }
-        if (chunks.isEmpty() && pending.isNotEmpty()) {
-            // Ni una línea cabe (defensivo): fuerza una para no entrar en bucle.
-            val (li, j0) = pending.removeFirst()
-            chunks += Chunk(li, j0, j0 + 1)
-        }
         pages += chunks
+        // El relleno final es separación visual, no contenido que solape el pie;
+        // no debe generar una página extra si solo ese relleno cruza el límite.
+        val footerCheckY = if (pending.isEmpty() && trailingPad > 0f) y - trailingPad else y
+        if (pending.isEmpty() && footerCheckY > lastLimit) pages.add(emptyList())
         pageIndex++
-        if (pageIndex > 100) break // salvaguarda
     }
     // Sin líneas el bucle no corre: aun así se emite la página de cabecera
     // y pie para que el documento nunca salga con 0 páginas.
-    if (pages.isEmpty()) pages.add(emptyList())
-    return Plan(pages, descLines, titleLines, issuerLines, footerH)
+    if (pages.isEmpty()) {
+        pages.add(emptyList())
+        if (headerEndP1 > lastLimit) pages.add(emptyList())
+    }
+    return Plan(
+        List(client.lastIndex) { emptyList<Chunk>() } + pages,
+        descLines, titleLines, issuerLines, footerH, client,
+    )
 }
 
 internal class QuotePdfAdapter(
@@ -257,8 +247,8 @@ internal class QuotePdfAdapter(
             callback.onWriteCancelled(); return
         }
         val doc = PdfDocument()
-        renderTo(doc)
         try {
+            renderTo(doc)
             doc.writeTo(FileOutputStream(destination.fileDescriptor))
             callback.onWriteFinished(pages)
         } catch (e: Exception) {
@@ -330,22 +320,11 @@ internal class QuotePdfAdapter(
             c.drawText("Emitida: ${s.issueDate}", QP_MARGIN, y, p.meta)
             c.drawText(vence, QP_MARGIN + 170f, y, p.meta)
             drawRight(c, p.meta, s.currency, QP_RIGHT, y)
-            y += 15f
-            c.drawText("CLIENTE", QP_MARGIN, y, p.label)
-            c.drawText(s.client.name, QP_MARGIN + 62f, y, p.head)
-            val typeLabel = if (s.client.type == "EMPRESA") "Empresa" else "Persona"
-            c.drawText(
-                "· $typeLabel",
-                QP_MARGIN + 62f + p.head.measureText(s.client.name) + 6f, y, p.meta,
-            )
-            y += 14f
-            val contact = listOf(s.client.phone, s.client.email, s.client.address)
-                .filter { it.isNotBlank() }.joinToString("  ·  ")
-            if (contact.isNotBlank()) {
-                wrapMeasured(contact, p.meta, QP_RIGHT - QP_MARGIN - 62f).forEach {
-                    c.drawText(it, QP_MARGIN + 62f, y, p.meta); y += 12f
-                }
-            } else y += 2f
+        }
+        if (pageIndex <= plan.client.lastIndex) {
+            plan.client.draw(c, pageIndex, "CLIENTE", p.label)
+            if (pageIndex < plan.client.lastIndex) return
+            y = plan.client.endY
             // Título de la propuesta — subtítulo propio, sin etiqueta.
             y += 6f
             plan.titleLines.forEach { c.drawText(it, QP_MARGIN, y, p.propTitle); y += 18f }
