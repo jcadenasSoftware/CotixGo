@@ -35,7 +35,7 @@ class QuotePdfLayoutTest {
         client: ClientSnapshot = ClientSnapshot(
             id = "c1", name = "Cliente Demo", type = "EMPRESA",
             phone = "+57 300 111 2233", email = "c@d.test",
-            address = "", notes = "",
+            address = "", notes = "", docType = "NIT", docNumber = "900.123.456-7",
         ),
         notes: String = "",
         retentions: List<AppliedRetentionSnapshot> = emptyList(),
@@ -116,6 +116,18 @@ class QuotePdfLayoutTest {
             notes = "Condiciones comerciales de prueba.",
         )
         assertTrue(renderPages(s) >= 2)
+    }
+
+    @Test
+    fun clientWithoutDocument_rendersInHeader() {
+        val s = snapshot(
+            lines = listOf(line("Instalación")),
+            client = ClientSnapshot(
+                id = "c2", name = "Cliente Sin Doc", type = "PERSONA",
+                phone = "", email = "", address = "", notes = "",
+            ),
+        )
+        assertEquals(1, renderPages(s))
     }
 
     @Test

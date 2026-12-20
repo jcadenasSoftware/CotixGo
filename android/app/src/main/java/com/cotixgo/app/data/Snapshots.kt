@@ -20,6 +20,8 @@ data class ClientSnapshot(
     val email: String,
     val address: String,
     val notes: String,
+    val docType: String = "",
+    val docNumber: String = "",
 )
 
 @Serializable

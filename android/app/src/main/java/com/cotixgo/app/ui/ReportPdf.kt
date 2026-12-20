@@ -91,19 +91,29 @@ private fun buildRows(s: ReportSnapshot): List<PdfRow> {
     return rows
 }
 
-private class ReportPdfAdapter(
+internal class ReportPdfAdapter(
     private val s: ReportSnapshot,
     private val appCtx: Context,
 ) : PrintDocumentAdapter() {
     private val rows by lazy { buildRows(s) }
+    private val t = Paint().apply { color = Color.BLACK; textSize = 11f; isAntiAlias = true }
+    private val destino get() = if (s.destination == "CLIENTE") "Para el cliente" else "Interno"
     // Logo congelado del snapshot — nunca el perfil vivo.
     private val logoBitmap by lazy {
         s.profile.logoRef?.let { com.cotixgo.app.data.LogoStore.decode(appCtx, it) }
     }
-    private val topFirst get() =
-        if (logoBitmap != null) PDF_LINES_TOP_FIRST + 22f else PDF_LINES_TOP_FIRST
+    private val client by lazy {
+        PdfClientHeader(
+            s.client, PDF_MARGIN + t.measureText("Cliente: "), PDF_PAGE_W - PDF_MARGIN,
+            PDF_MARGIN + (if (logoBitmap != null) 48f else 26f) + 24f + PDF_LINE_H,
+            PDF_LINES_LIMIT - 28f - 2 * PDF_LINE_H,
+            t, t, listOf(s.client.pdfDocumentLabel, destino),
+            contacts = false, lineHeight = PDF_LINE_H,
+        )
+    }
+    private val topFirst get() = client.endY + 28f + PDF_LINE_H
     private val splits by lazy {
-        pdfPageSplits(rows.size, PDF_LINE_H, topFirst = topFirst)
+        List(client.lastIndex) { 0 } + pdfPageSplits(rows.size, PDF_LINE_H, topFirst = topFirst)
     }
 
     override fun onLayout(
@@ -129,6 +139,18 @@ private class ReportPdfAdapter(
             callback.onWriteCancelled(); return
         }
         val doc = PdfDocument()
+        try {
+            renderTo(doc)
+            doc.writeTo(FileOutputStream(destination.fileDescriptor))
+            callback.onWriteFinished(pages)
+        } catch (e: Exception) {
+            callback.onWriteFailed(e.message)
+        } finally {
+            doc.close()
+        }
+    }
+
+    internal fun renderTo(doc: PdfDocument) {
         var remaining = rows.toList()
         splits.forEachIndexed { pageIndex, take ->
             val page = doc.startPage(
@@ -138,14 +160,6 @@ private class ReportPdfAdapter(
                 isLast = pageIndex == splits.lastIndex)
             remaining = remaining.drop(take)
             doc.finishPage(page)
-        }
-        try {
-            doc.writeTo(FileOutputStream(destination.fileDescriptor))
-            callback.onWriteFinished(pages)
-        } catch (e: Exception) {
-            callback.onWriteFailed(e.message)
-        } finally {
-            doc.close()
         }
     }
 
@@ -158,7 +172,6 @@ private class ReportPdfAdapter(
             isAntiAlias = true
         }
         val h = Paint().apply { color = Color.BLACK; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
-        val t = Paint().apply { color = Color.BLACK; textSize = 11f; isAntiAlias = true }
         val small = Paint().apply { color = Color.DKGRAY; textSize = 9.5f; isAntiAlias = true }
 
         if (pageIndex == 0) {
@@ -173,19 +186,20 @@ private class ReportPdfAdapter(
             }
             c.drawText("INFORME", PDF_MARGIN, y, h)
             c.drawText(s.officialNumber ?: s.provisionalNumber, PDF_PAGE_W - PDF_MARGIN - 200f, y, h); y += 24f
-            c.drawText("Título: ${s.title}", PDF_MARGIN, y, t); y += PDF_LINE_H
-            val destino = if (s.destination == "CLIENTE") "Para el cliente" else "Interno"
-            c.drawText("Cliente: ${s.client.name}  ·  $destino", PDF_MARGIN, y, t); y += PDF_LINE_H
+            c.drawText("Título: ${s.title}", PDF_MARGIN, y, t)
+        }
+        if (pageIndex <= client.lastIndex) {
+            client.draw(c, pageIndex, "Cliente:", t)
+            if (pageIndex < client.lastIndex) return
+            y = client.endY
             c.drawText("Emitido: ${epochDay(s.savedAtEpochMs)}", PDF_MARGIN, y, t); y += 28f
             c.drawLine(PDF_MARGIN, y - 18f, PDF_PAGE_W - PDF_MARGIN, y - 18f, t)
             c.drawText("Contenido", PDF_MARGIN, y, h); y += PDF_LINE_H
         } else {
             c.drawText("Contenido (continuación)", PDF_MARGIN, y, h); y += PDF_LINE_H
         }
-        // Filas — solo las asignadas a esta página y si caben.
-        val limit = pdfLinesLimit(isLast)
+        // Filas — solo las asignadas a esta página por el planificador.
         for (r in remaining.take(take)) {
-            if (y + PDF_LINE_H > limit) break
             val paint = when (r.style) {
                 RowStyle.HEAD -> h
                 RowStyle.SMALL -> small
@@ -196,7 +210,6 @@ private class ReportPdfAdapter(
         // Pie — última página.
         if (isLast) {
             y = PDF_FOOTER_TOP + 20f
-            val destino = if (s.destination == "CLIENTE") "Para el cliente" else "Interno"
             c.drawText("Informe ${s.officialNumber ?: s.provisionalNumber} v${s.version} · Emitido: ${epochDay(s.savedAtEpochMs)} · $destino", PDF_MARGIN, y, small)
             if (!s.profile.commercialInfo.isNullOrBlank()) {
                 y += PDF_LINE_H + 4f

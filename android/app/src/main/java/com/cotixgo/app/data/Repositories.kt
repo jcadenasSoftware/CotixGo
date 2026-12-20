@@ -295,6 +295,7 @@ class AppRepository(private val db: AppDatabase, private val sync: SyncRepositor
                 client = ClientSnapshot(
                     client.id, client.name, client.type,
                     client.phone, client.email, client.address, client.notes,
+                    client.docType, client.docNumber,
                 ),
                 profile = ProfileSnapshot(
                     profile.id, profile.businessName, profile.description,
@@ -354,7 +355,7 @@ class AppRepository(private val db: AppDatabase, private val sync: SyncRepositor
             version = (existing?.currentVersion ?: 0) + 1,
             provisionalNumber = existing?.provisionalNumber ?: uniqueProvisionalNumber(),
             title = input.title.trim(),
-            client = ClientSnapshot(client.id, client.name, client.type, client.phone, client.email, client.address, client.notes),
+            client = ClientSnapshot(client.id, client.name, client.type, client.phone, client.email, client.address, client.notes, client.docType, client.docNumber),
             profile = ProfileSnapshot(profile.id, profile.businessName, profile.description, profile.commercialInfo, profile.logoRef),
             issueDate = LocalDate.ofEpochDay(input.issueDateEpochDay).toString(),
             validityDays = input.validityDays,
@@ -1088,7 +1089,7 @@ class AppRepository(private val db: AppDatabase, private val sync: SyncRepositor
             version = version,
             provisionalNumber = report.provisionalNumber,
             officialNumber = report.officialNumber,
-            client = ClientSnapshot(client.id, client.name, client.type, client.phone, client.email, client.address, client.notes),
+            client = ClientSnapshot(client.id, client.name, client.type, client.phone, client.email, client.address, client.notes, client.docType, client.docNumber),
             profile = ProfileSnapshot(profile.id, profile.businessName, profile.description, profile.commercialInfo, profile.logoRef),
             title = report.title,
             destination = report.destination,
@@ -1426,7 +1427,7 @@ class AppRepository(private val db: AppDatabase, private val sync: SyncRepositor
             dueDateEpochDay = input.dueDateEpochDay,
             conditions = input.conditions.trim(),
             clientSnapshotJson = SnapshotJson.encodeClient(
-                ClientSnapshot(client.id, client.name, client.type, client.phone, client.email, client.address, client.notes),
+                ClientSnapshot(client.id, client.name, client.type, client.phone, client.email, client.address, client.notes, client.docType, client.docNumber),
             ),
             profileSnapshotJson = SnapshotJson.encodeProfile(
                 ProfileSnapshot(profile.id, profile.businessName, profile.description, profile.commercialInfo, profile.logoRef),
